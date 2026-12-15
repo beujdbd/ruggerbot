@@ -50,13 +50,17 @@ async function fetchTx(sig: string): Promise<ParsedTransactionWithMeta | null> {
 }
 
 async function processMotherSig(sig: string): Promise<void> {
-  const tx = await fetchTx(sig);
-  if (!tx) {
-    log(`tx ${sig} not found`);
-    return;
-  }
-  for (const f of handler.onMotherTx(tx)) {
-    log(`funding: mother ${f.mother} -> ${f.funded} (${f.lamports} lamports) sig ${f.signature}`);
+  try {
+    const tx = await fetchTx(sig);
+    if (!tx) {
+      log(`tx ${sig} not found`);
+      return;
+    }
+    for (const f of handler.onMotherTx(tx)) {
+      log(`funding: mother ${f.mother} -> ${f.funded} (${f.lamports} lamports) sig ${f.signature}`);
+    }
+  } catch (e) {
+    log(`mother tx ${sig} failed: ${(e as Error).message}`);
   }
 }
 
@@ -99,8 +103,12 @@ function syncMothers(): void {
 const pumpSub = connection.onLogs(
   PUMP_PROGRAM_ID,
   (l) => {
-    const msg = handler.onPumpLogs(l.signature, l.logs, l.err);
-    if (msg) log(`detected: ${msg.symbol} mint ${msg.mint} creator ${msg.creator} sig ${msg.signature}`);
+    try {
+      const msg = handler.onPumpLogs(l.signature, l.logs, l.err);
+      if (msg) log(`detected: ${msg.symbol} mint ${msg.mint} creator ${msg.creator} sig ${msg.signature}`);
+    } catch (e) {
+      log(`pump logs ${l.signature} failed: ${(e as Error).message}`);
+    }
   },
   "processed",
 );
