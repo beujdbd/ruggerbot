@@ -292,6 +292,7 @@ describe("jito client", () => {
     const [url, init] = fetch.mock.calls[0]! as unknown as [string, RequestInit];
     expect(url).toBe("https://be.example/api/v1/bundles");
     expect(init.method).toBe("POST");
+    expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(JSON.parse(init.body as string)).toEqual({ jsonrpc: "2.0", id: 1, method: "getTipAccounts", params: [] });
   });
 

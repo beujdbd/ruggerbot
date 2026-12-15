@@ -293,6 +293,33 @@ describe("buyer engine", () => {
     expect(position("B")?.status).toBe("open");
   });
 
+  it("resume() survives a curve it cannot watch", () => {
+    const db = openDb(":memory:");
+    for (const mint of ["A", "B"]) {
+      db.insertPosition({
+        mint,
+        bondingCurve: `Curve-${mint}`,
+        tokenProgram: "spl-token",
+        creator: "C",
+        lamportsIn: 1,
+        tokens: 1n,
+        status: "open",
+        buySig: "b",
+        sellSig: null,
+        lamportsOut: null,
+      });
+    }
+    const { trader, logs, engine } = setup(db);
+    const watch = trader.watchCurve.bind(trader);
+    trader.watchCurve = (bc, cb) => {
+      if (bc === "Curve-A") throw new Error("bad key");
+      return watch(bc, cb);
+    };
+    expect(() => engine.resume()).not.toThrow();
+    expect(trader.watchers.has("Curve-B")).toBe(true);
+    expect(logs.some((l) => l.includes("A") && l.includes("bad key"))).toBe(true);
+  });
+
   it("skips a buy when minTokens would be zero", async () => {
     const db = openDb(":memory:");
     const trader = new FakeTrader();

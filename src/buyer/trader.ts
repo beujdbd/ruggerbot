@@ -51,16 +51,12 @@ const COMPUTE_UNIT_LIMIT = 200_000;
 const BLOCKHASH_REFRESH_MS = 2_000;
 const READ_ATTEMPTS = 3;
 const READ_RETRY_MS = 500;
-
-const TOKEN_PROGRAMS: Record<string, PublicKey> = {
-  "spl-token": TOKEN_PROGRAM_ID,
-  "token-2022": TOKEN_2022_PROGRAM_ID,
-};
+const JITO_TIMEOUT_MS = 5_000;
 
 function tokenProgramId(name: string): PublicKey {
-  const id = TOKEN_PROGRAMS[name];
-  if (!id) throw new Error(`unknown token program: ${name}`);
-  return id;
+  if (name === "spl-token") return TOKEN_PROGRAM_ID;
+  if (name === "token-2022") return TOKEN_2022_PROGRAM_ID;
+  throw new Error(`unknown token program: ${name}`);
 }
 
 const bn = (v: bigint) => new BN(v.toString());
@@ -154,6 +150,7 @@ async function jitoRpc(fetchFn: typeof fetch, blockEngineUrl: string, body: stri
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body,
+    signal: AbortSignal.timeout(JITO_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`jito HTTP ${res.status}`);
   const json = (await res.json()) as { result?: unknown; error?: unknown };
@@ -266,17 +263,22 @@ export async function createPumpTrader(
     priorityFeeMicroLamports: cfg.priorityFeeMicroLamports,
   });
 
-  /** Sends the same tx as a Jito bundle and through the RPC; fails only if both fail. */
+  /**
+   * Sends the same tx as a Jito bundle and through the RPC (same signature, so it lands once).
+   * Resolves as soon as one leg accepts it; fails only if both fail.
+   */
   async function submit(tx: VersionedTransaction, skipPreflight: boolean): Promise<string> {
     const raw = tx.serialize();
     const signature = bs58.encode(tx.signatures[0]!);
-    const [jito, rpc] = await Promise.allSettled([
-      sendBundle(fetchFn, cfg.jitoBlockEngineUrl, Buffer.from(raw).toString("base64")),
-      conn.sendRawTransaction(raw, { skipPreflight, preflightCommitment: "processed" }),
-    ]);
-    if (jito.status === "rejected") log(`jito send ${signature} failed: ${errMsg(jito.reason)}`);
-    if (rpc.status === "rejected") log(`rpc send ${signature} failed: ${errMsg(rpc.reason)}`);
-    if (jito.status === "rejected" && rpc.status === "rejected") throw new Error(`tx ${signature} was not sent`);
+    const jito = sendBundle(fetchFn, cfg.jitoBlockEngineUrl, Buffer.from(raw).toString("base64"));
+    const rpc = conn.sendRawTransaction(raw, { skipPreflight, preflightCommitment: "processed" });
+    jito.catch((e) => log(`jito send ${signature} failed: ${errMsg(e)}`));
+    rpc.catch((e) => log(`rpc send ${signature} failed: ${errMsg(e)}`));
+    try {
+      await Promise.any([jito, rpc]);
+    } catch {
+      throw new Error(`tx ${signature} was not sent`);
+    }
     return signature;
   }
 
@@ -337,7 +339,8 @@ export async function createPumpTrader(
       if (!info) throw new Error(`bonding curve ${p.bondingCurve} not found`);
       const bh = latest;
       const tx = await buildSellTx(context(bh), p, info, minLamportsOut);
-      // Preflight on: a sell that would fail is not sent, so retries do not burn fees.
+      // Preflight on: a failing sell never lands (the RPC rejects it, Jito drops failing
+      // bundles), so retries on each curve update do not burn fees.
       const signature = await submit(tx, false);
       log(`sell ${p.mint} sent: ${signature}`);
       await confirm(signature, bh);

@@ -38,9 +38,14 @@ export function createBuyerEngine(deps: { db: Db; trader: Trader; cfg: Config; l
     if (tracked.has(position.mint)) return;
     const entry: Tracked = { position, unsubscribe: () => {}, selling: false, missed: null };
     tracked.set(position.mint, entry);
-    entry.unsubscribe = trader.watchCurve(position.bondingCurve, (c) => {
-      onCurve(position.mint, c).catch((e) => log(`curve update ${position.mint} failed: ${errMsg(e)}`));
-    });
+    try {
+      entry.unsubscribe = trader.watchCurve(position.bondingCurve, (c) => {
+        onCurve(position.mint, c).catch((e) => log(`curve update ${position.mint} failed: ${errMsg(e)}`));
+      });
+    } catch (e) {
+      tracked.delete(position.mint);
+      log(`cannot watch ${position.mint}, position stays open untracked: ${errMsg(e)}`);
+    }
   }
 
   async function onCurve(mint: string, curve: CurveState): Promise<void> {
