@@ -1,5 +1,6 @@
 import { createServer } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
 import { connectBus } from "../../src/bus/client.js";
 import { startBusServer } from "../../src/bus/server.js";
 import { decodeMessage, encodeMessage, type TokenDetected } from "../../src/shared/messages.js";
@@ -119,4 +120,35 @@ describe("bus", () => {
     cleanups.push(() => clearInterval(timer));
     expect(await got).toEqual(msg);
   }, 5000);
+
+  it("reports EADDRINUSE through onError", async () => {
+    const port = await freePort();
+    const first = startBusServer(port);
+    cleanups.push(() => first.close());
+    const onError = vi.fn();
+    const second = startBusServer(port, { onError });
+    cleanups.push(() => second.close());
+    await vi.waitFor(() => expect(onError).toHaveBeenCalled());
+    expect((onError.mock.calls[0]![0] as NodeJS.ErrnoException).code).toBe("EADDRINUSE");
+  });
+
+  it("survives an oversize payload from a peer", async () => {
+    const port = await freePort();
+    const server = startBusServer(port);
+    cleanups.push(() => server.close());
+    const bad = new WebSocket(`ws://127.0.0.1:${port}`);
+    bad.on("error", () => {});
+    cleanups.push(() => bad.terminate());
+    await new Promise<void>((r) => bad.once("open", () => r()));
+    const closed = new Promise<void>((r) => bad.once("close", () => r()));
+    bad.send("x".repeat(100_000));
+    await closed;
+    const got = waitFor<TokenDetected>((cb) => {
+      const c = connectBus(`ws://127.0.0.1:${port}`, cb, { maxBackoffMs: 200 });
+      cleanups.push(() => c.close());
+    });
+    const timer = setInterval(() => server.broadcast(msg), 20);
+    cleanups.push(() => clearInterval(timer));
+    expect(await got).toEqual(msg);
+  });
 });
