@@ -1,0 +1,44 @@
+{
+  "name": "ruggerbot",
+  "version": "1.0.0",
+  "description": "",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "watcher": "tsx src/watcher/index.ts",
+    "buyer": "tsx src/buyer/index.ts",
+    "mothers": "tsx src/cli/mothers.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/beujdbd/ruggerbot.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/beujdbd/ruggerbot/issues"
+  },
+  "homepage": "https://github.com/beujdbd/ruggerbot#readme",
+  "dependencies": {
+    "@coral-xyz/anchor": "^0.32.1",
+    "@pump-fun/pump-sdk": "^4.3.1",
+    "@solana/web3.js": "^1.99.0",
+    "better-sqlite3": "^13.2.0",
+    "bs58": "^6.0.0",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "type": "module",
+  "private": true
+}
