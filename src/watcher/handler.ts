@@ -53,6 +53,7 @@ export function createWatcherHandler(deps: {
         mint: info.mint,
         bondingCurve: info.bondingCurve,
         creator: wallet,
+        coinCreator: info.creator,
         tokenProgram: info.tokenProgram,
         symbol: info.symbol,
         signature,

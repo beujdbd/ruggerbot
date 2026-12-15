@@ -2,14 +2,17 @@ export type TokenDetected = {
   type: "token_detected";
   mint: string;
   bondingCurve: string;
+  /** Matched funded wallet (CreateEvent.user preferred, else CreateEvent.creator). */
   creator: string;
+  /** CreateEvent.creator: the coin creator, which keys the creator-vault PDA in buy/sell. */
+  coinCreator: string;
   tokenProgram: "spl-token" | "token-2022";
   symbol: string;
   signature: string;
   detectedAtMs: number;
 };
 
-const STRING_FIELDS = ["mint", "bondingCurve", "creator", "symbol", "signature"] as const;
+const STRING_FIELDS = ["mint", "bondingCurve", "creator", "coinCreator", "symbol", "signature"] as const;
 
 export function encodeMessage(m: TokenDetected): string {
   return JSON.stringify(m);
@@ -34,6 +37,7 @@ export function decodeMessage(raw: string): TokenDetected | null {
     mint: o.mint as string,
     bondingCurve: o.bondingCurve as string,
     creator: o.creator as string,
+    coinCreator: o.coinCreator as string,
     tokenProgram: o.tokenProgram,
     symbol: o.symbol as string,
     signature: o.signature as string,

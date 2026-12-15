@@ -77,10 +77,11 @@ describe("watcher handler", () => {
     expect(f).toHaveLength(1);
     expect(h.fundedCount()).toBe(1);
     const mint = key();
-    const r = h.onPumpLogs("s1", createLogs({ user: a, creator: key(), mint }), null);
+    const coinCreator = key();
+    const r = h.onPumpLogs("s1", createLogs({ user: a, creator: coinCreator, mint }), null);
     expect(sent).toHaveLength(1);
     expect(r).toEqual(sent[0]);
-    expect(r).toMatchObject({ type: "token_detected", mint, creator: a, signature: "s1", detectedAtMs: 1234, symbol: "TST", tokenProgram: "spl-token" });
+    expect(r).toMatchObject({ type: "token_detected", mint, creator: a, coinCreator, signature: "s1", detectedAtMs: 1234, symbol: "TST", tokenProgram: "spl-token" });
   });
 
   it("does not re-report an already-funded wallet", () => {
@@ -99,6 +100,7 @@ describe("watcher handler", () => {
     h.onMotherTx(fundingTx(mother, a, SOL));
     const r = h.onPumpLogs("s", createLogs({ user: key(), creator: a }), null);
     expect(r?.creator).toBe(a);
+    expect(r?.coinCreator).toBe(a);
     expect(sent).toHaveLength(1);
   });
 

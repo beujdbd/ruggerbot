@@ -10,6 +10,7 @@ const msg: TokenDetected = {
   mint: "Mint111",
   bondingCurve: "Curve111",
   creator: "Creator111",
+  coinCreator: "CoinCreator111",
   tokenProgram: "spl-token",
   symbol: "RUG",
   signature: "Sig111",
@@ -50,6 +51,8 @@ describe("messages", () => {
     expect(decodeMessage(JSON.stringify({ ...msg, detectedAtMs: null }))).toBeNull();
     expect(decodeMessage(JSON.stringify({ ...msg, type: "x" }))).toBeNull();
     expect(decodeMessage(JSON.stringify({ ...msg, mint: 1 }))).toBeNull();
+    expect(decodeMessage(JSON.stringify({ ...msg, coinCreator: undefined }))).toBeNull();
+    expect(decodeMessage(JSON.stringify({ ...msg, coinCreator: 1 }))).toBeNull();
   });
 });
 
