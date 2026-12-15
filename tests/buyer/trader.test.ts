@@ -45,6 +45,7 @@ const token = (o: Partial<TokenDetected> = {}): TokenDetected => ({
   bondingCurve: pk().toBase58(),
   creator: pk().toBase58(),
   coinCreator: pk().toBase58(),
+  isMayhemMode: false,
   tokenProgram: "token-2022",
   symbol: "T",
   signature: "sig",

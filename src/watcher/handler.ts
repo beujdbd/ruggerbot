@@ -54,6 +54,7 @@ export function createWatcherHandler(deps: {
         bondingCurve: info.bondingCurve,
         creator: wallet,
         coinCreator: info.creator,
+        isMayhemMode: info.isMayhemMode,
         tokenProgram: info.tokenProgram,
         symbol: info.symbol,
         signature,

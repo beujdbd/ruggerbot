@@ -17,12 +17,12 @@ const key = () => pk().toBase58();
 const n = (v: number) => new BN(v);
 const SOL = 1_000_000_000;
 
-function createLogs(o: { user: string; creator: string; quoteMint?: string; mint?: string }) {
+function createLogs(o: { user: string; creator: string; quoteMint?: string; mint?: string; mayhem?: boolean }) {
   const data = {
     name: "T", symbol: "TST", uri: "u", mint: new PublicKey(o.mint ?? key()), bonding_curve: pk(),
     user: new PublicKey(o.user), creator: new PublicKey(o.creator), timestamp: n(1), virtual_token_reserves: n(1),
     virtual_sol_reserves: n(1), real_token_reserves: n(1), token_total_supply: n(1),
-    token_program: pk(), is_mayhem_mode: false, is_cashback_enabled: false,
+    token_program: pk(), is_mayhem_mode: o.mayhem ?? false, is_cashback_enabled: false,
     quote_mint: new PublicKey(o.quoteMint ?? SYSTEM), virtual_quote_reserves: n(0), creator_fee_bps: n(0),
     is_holder_reward: false, depth: 0,
   };
@@ -81,7 +81,15 @@ describe("watcher handler", () => {
     const r = h.onPumpLogs("s1", createLogs({ user: a, creator: coinCreator, mint }), null);
     expect(sent).toHaveLength(1);
     expect(r).toEqual(sent[0]);
-    expect(r).toMatchObject({ type: "token_detected", mint, creator: a, coinCreator, signature: "s1", detectedAtMs: 1234, symbol: "TST", tokenProgram: "spl-token" });
+    expect(r).toMatchObject({ type: "token_detected", mint, creator: a, coinCreator, isMayhemMode: false, signature: "s1", detectedAtMs: 1234, symbol: "TST", tokenProgram: "spl-token" });
+  });
+
+  it("maps the mayhem flag", () => {
+    const { mother, mk } = setup();
+    const h = mk();
+    const a = key();
+    h.onMotherTx(fundingTx(mother, a, SOL));
+    expect(h.onPumpLogs("s", createLogs({ user: a, creator: a, mayhem: true }), null)?.isMayhemMode).toBe(true);
   });
 
   it("does not re-report an already-funded wallet", () => {

@@ -66,7 +66,13 @@ describe("decodeCreateFromLogs", () => {
       uri: "https://example.com/t.json",
       tokenProgram: "spl-token",
       quoteMint: quoteMint.toBase58(),
+      isMayhemMode: false,
     });
+  });
+
+  it("carries is_mayhem_mode", () => {
+    const mayhem = eventLine("CreateEvent", { ...createData, is_mayhem_mode: true });
+    expect(decodeCreateFromLogs(logs("CreateV2", mayhem))?.isMayhemMode).toBe(true);
   });
 
   it("decodes CreateV2 as token-2022 (exact match, not prefix)", () => {

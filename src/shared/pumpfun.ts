@@ -17,6 +17,7 @@ export type CreateInfo = {
   uri: string;
   tokenProgram: "spl-token" | "token-2022";
   quoteMint: string;
+  isMayhemMode: boolean;
 };
 
 const PUMP_ID = PUMP_PROGRAM_ID.toBase58();
@@ -83,6 +84,7 @@ function decodeCreateEvent(
       uri: String(d.uri),
       tokenProgram,
       quoteMint: String(d.quote_mint),
+      isMayhemMode: d.is_mayhem_mode === true,
     };
   } catch {
     return null;

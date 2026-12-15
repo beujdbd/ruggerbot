@@ -11,6 +11,7 @@ const msg: TokenDetected = {
   bondingCurve: "Curve111",
   creator: "Creator111",
   coinCreator: "CoinCreator111",
+  isMayhemMode: true,
   tokenProgram: "spl-token",
   symbol: "RUG",
   signature: "Sig111",
@@ -53,6 +54,8 @@ describe("messages", () => {
     expect(decodeMessage(JSON.stringify({ ...msg, mint: 1 }))).toBeNull();
     expect(decodeMessage(JSON.stringify({ ...msg, coinCreator: undefined }))).toBeNull();
     expect(decodeMessage(JSON.stringify({ ...msg, coinCreator: 1 }))).toBeNull();
+    expect(decodeMessage(JSON.stringify({ ...msg, isMayhemMode: undefined }))).toBeNull();
+    expect(decodeMessage(JSON.stringify({ ...msg, isMayhemMode: "true" }))).toBeNull();
   });
 });
 

@@ -6,6 +6,8 @@ export type TokenDetected = {
   creator: string;
   /** CreateEvent.creator: the coin creator, which keys the creator-vault PDA in buy/sell. */
   coinCreator: string;
+  /** CreateEvent.is_mayhem_mode: selects the mayhem fee recipient in the buy. */
+  isMayhemMode: boolean;
   tokenProgram: "spl-token" | "token-2022";
   symbol: string;
   signature: string;
@@ -31,6 +33,7 @@ export function decodeMessage(raw: string): TokenDetected | null {
   if (o.type !== "token_detected") return null;
   if (o.tokenProgram !== "spl-token" && o.tokenProgram !== "token-2022") return null;
   if (typeof o.detectedAtMs !== "number" || !Number.isFinite(o.detectedAtMs)) return null;
+  if (typeof o.isMayhemMode !== "boolean") return null;
   for (const f of STRING_FIELDS) if (typeof o[f] !== "string") return null;
   return {
     type: "token_detected",
@@ -38,6 +41,7 @@ export function decodeMessage(raw: string): TokenDetected | null {
     bondingCurve: o.bondingCurve as string,
     creator: o.creator as string,
     coinCreator: o.coinCreator as string,
+    isMayhemMode: o.isMayhemMode,
     tokenProgram: o.tokenProgram,
     symbol: o.symbol as string,
     signature: o.signature as string,

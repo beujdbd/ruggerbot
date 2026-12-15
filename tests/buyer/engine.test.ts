@@ -88,6 +88,7 @@ const token = (n: number): TokenDetected => ({
   bondingCurve: `Curve${n}`,
   creator: `Wallet${n}`,
   coinCreator: `CoinCreator${n}`,
+  isMayhemMode: false,
   tokenProgram: "spl-token",
   symbol: `T${n}`,
   signature: `Sig${n}`,
