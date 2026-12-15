@@ -1,6 +1,30 @@
+import { BN } from "@coral-xyz/anchor";
+import type { Global } from "@pump-fun/pump-sdk";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  ComputeBudgetProgram,
+  PublicKey,
+  SystemProgram,
+  TransactionMessage,
+  VersionedTransaction,
+  type AccountInfo,
+  type BlockhashWithExpiryBlockHeight,
+  type Connection,
+  type Keypair,
+  type TransactionInstruction,
+} from "@solana/web3.js";
+import bs58 from "bs58";
+import { createRequire } from "node:module";
+import type { Config } from "../shared/config.js";
 import type { Position } from "../shared/db.js";
 import type { TokenDetected } from "../shared/messages.js";
 import type { CurveState } from "./strategy.js";
+
+// The SDK's ESM build does not load under Node ESM (a dependency imports named
+// exports from CommonJS anchor), so use its CommonJS build.
+const pump = createRequire(import.meta.url)("@pump-fun/pump-sdk") as typeof import("@pump-fun/pump-sdk");
+// Offline program: only its coder is used, the connection is never touched.
+const pumpCoder = pump.getPumpProgram({} as Connection).coder;
 
 export interface Trader {
   buy(t: TokenDetected, lamportsIn: bigint, minTokens: bigint): Promise<{ signature: string; tokens: bigint }>;
@@ -9,4 +33,326 @@ export interface Trader {
   watchCurve(bondingCurve: string, cb: (c: CurveState) => void): () => void;
   /** Initial curve of a fresh coin, read from the Global account at start-up and cached. */
   initialCurve(): CurveState;
+}
+
+/** Everything a transaction needs, all cached: building one makes no RPC call. */
+export type TxContext = {
+  global: Global;
+  payer: Keypair;
+  blockhash: string;
+  tipAccount: PublicKey;
+  tipLamports: number;
+  priorityFeeMicroLamports: number;
+};
+
+const COMPUTE_UNIT_LIMIT = 200_000;
+const BLOCKHASH_REFRESH_MS = 2_000;
+const READ_ATTEMPTS = 3;
+const READ_RETRY_MS = 500;
+
+const TOKEN_PROGRAMS: Record<string, PublicKey> = {
+  "spl-token": TOKEN_PROGRAM_ID,
+  "token-2022": TOKEN_2022_PROGRAM_ID,
+};
+
+function tokenProgramId(name: string): PublicKey {
+  const id = TOKEN_PROGRAMS[name];
+  if (!id) throw new Error(`unknown token program: ${name}`);
+  return id;
+}
+
+const bn = (v: bigint) => new BN(v.toString());
+const big = (v: BN) => BigInt(v.toString());
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function decodeCurve(info: AccountInfo<Buffer>): CurveState {
+  const c = pump.PUMP_SDK.decodeBondingCurve(info);
+  return { virtualSolReserves: big(c.virtualQuoteReserves), virtualTokenReserves: big(c.virtualTokenReserves), complete: c.complete };
+}
+
+function signTx(ctx: TxContext, ixs: TransactionInstruction[]): VersionedTransaction {
+  const message = new TransactionMessage({
+    payerKey: ctx.payer.publicKey,
+    recentBlockhash: ctx.blockhash,
+    instructions: [
+      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: ctx.priorityFeeMicroLamports }),
+      ComputeBudgetProgram.setComputeUnitLimit({ units: COMPUTE_UNIT_LIMIT }),
+      ...ixs,
+      SystemProgram.transfer({ fromPubkey: ctx.payer.publicKey, toPubkey: ctx.tipAccount, lamports: ctx.tipLamports }),
+    ],
+  }).compileToV0Message();
+  const tx = new VersionedTransaction(message);
+  tx.sign([ctx.payer]);
+  return tx;
+}
+
+/**
+ * Block-0 buy, built from cached state only. The curve may not be visible to our RPC yet,
+ * so it is synthesized as a fresh curve (Global) owned by the coin creator. The program
+ * buys exactly `minTokens`, paying at most `lamportsIn` (fees included).
+ */
+export async function buildBuyTx(
+  ctx: TxContext,
+  t: TokenDetected,
+  lamportsIn: bigint,
+  minTokens: bigint,
+): Promise<VersionedTransaction> {
+  // newBondingCurve copies Global.mayhemModeEnabled into isMayhemMode, which would pick the
+  // mayhem fee recipient. TokenDetected does not carry the coin's mayhem flag: assume false.
+  const bondingCurve = { ...pump.newBondingCurve(ctx.global), creator: new PublicKey(t.coinCreator), isMayhemMode: false };
+  const ixs = await pump.PUMP_SDK.buyInstructions({
+    global: ctx.global,
+    bondingCurveAccountInfo: {
+      data: await pumpCoder.accounts.encode("bondingCurve", bondingCurve),
+      owner: pump.PUMP_PROGRAM_ID,
+      lamports: 0,
+      executable: false,
+    },
+    bondingCurve,
+    // null: the SDK adds createAssociatedTokenAccountIdempotent under `tokenProgram`.
+    associatedUserAccountInfo: null,
+    mint: new PublicKey(t.mint),
+    user: ctx.payer.publicKey,
+    amount: bn(minTokens),
+    solAmount: bn(lamportsIn),
+    slippage: 0, // max_sol_cost = lamportsIn exactly
+    tokenProgram: tokenProgramId(t.tokenProgram),
+  });
+  return signTx(ctx, ixs);
+}
+
+/** Sells the whole position for at least `minLamportsOut`, using the live curve account. */
+export async function buildSellTx(
+  ctx: TxContext,
+  p: Position,
+  curveInfo: AccountInfo<Buffer>,
+  minLamportsOut: bigint,
+): Promise<VersionedTransaction> {
+  const curve = pump.PUMP_SDK.decodeBondingCurve(curveInfo);
+  if (curve.complete) throw new Error(`bonding curve ${p.bondingCurve} is complete`);
+  const ixs = await pump.PUMP_SDK.sellInstructions({
+    global: ctx.global,
+    bondingCurveAccountInfo: curveInfo,
+    bondingCurve: curve,
+    mint: new PublicKey(p.mint),
+    user: ctx.payer.publicKey,
+    amount: bn(p.tokens),
+    solAmount: bn(minLamportsOut),
+    slippage: 0, // min_sol_output = minLamportsOut exactly
+    tokenProgram: tokenProgramId(p.tokenProgram),
+    mayhemMode: curve.isMayhemMode,
+    cashback: curve.isCashbackCoin,
+  });
+  return signTx(ctx, ixs);
+}
+
+async function jitoRpc(fetchFn: typeof fetch, blockEngineUrl: string, body: string): Promise<unknown> {
+  const res = await fetchFn(`${blockEngineUrl.replace(/\/+$/, "")}/api/v1/bundles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+  });
+  if (!res.ok) throw new Error(`jito HTTP ${res.status}`);
+  const json = (await res.json()) as { result?: unknown; error?: unknown };
+  if (json.error !== undefined) throw new Error(`jito error: ${JSON.stringify(json.error)}`);
+  return json.result;
+}
+
+export async function fetchTipAccounts(fetchFn: typeof fetch, blockEngineUrl: string): Promise<PublicKey[]> {
+  const result = await jitoRpc(
+    fetchFn,
+    blockEngineUrl,
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTipAccounts", params: [] }),
+  );
+  if (!Array.isArray(result) || result.length === 0) throw new Error("jito getTipAccounts: no tip accounts");
+  return result.map((a) => new PublicKey(String(a)));
+}
+
+export async function sendBundle(fetchFn: typeof fetch, blockEngineUrl: string, base64Tx: string): Promise<void> {
+  await jitoRpc(
+    fetchFn,
+    blockEngineUrl,
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendBundle", params: [[base64Tx], { encoding: "base64" }] }),
+  );
+}
+
+export async function createPumpTrader(
+  cfg: Config,
+  conn: Connection,
+  wallet: Keypair | null,
+  deps: { fetch?: typeof fetch; initialCurve?: CurveState; log?: (s: string) => void } = {},
+): Promise<Trader> {
+  const log = deps.log ?? console.log;
+  const fetchFn = deps.fetch ?? fetch;
+  if (!cfg.dryRun && !wallet) throw new Error("a wallet is required when DRY_RUN=false");
+
+  // Live buys need Global (fee recipients, fresh curve); a dry run only for initialCurve().
+  const global = !cfg.dryRun || !deps.initialCurve ? await new pump.OnlinePumpSdk(conn).fetchGlobal() : null;
+  const initial: CurveState = deps.initialCurve ?? {
+    virtualSolReserves: big(global!.initialVirtualSolReserves),
+    virtualTokenReserves: big(global!.initialVirtualTokenReserves),
+    complete: false,
+  };
+
+  function watchCurve(bondingCurve: string, cb: (c: CurveState) => void): () => void {
+    const key = new PublicKey(bondingCurve);
+    let updated = false;
+    let closed = false;
+    const emit = (info: AccountInfo<Buffer>) => {
+      try {
+        cb(decodeCurve(info));
+      } catch (e) {
+        log(`curve ${bondingCurve}: ${errMsg(e)}`);
+      }
+    };
+    const id = conn.onAccountChange(
+      key,
+      (info) => {
+        updated = true;
+        emit(info);
+      },
+      { commitment: "processed" },
+    );
+    // One snapshot, so a resumed position is evaluated even if its curve no longer trades.
+    conn.getAccountInfo(key, "processed").then(
+      (info) => {
+        if (info && !updated && !closed) emit(info);
+      },
+      (e) => log(`curve ${bondingCurve} snapshot failed: ${errMsg(e)}`),
+    );
+    return () => {
+      closed = true;
+      conn.removeAccountChangeListener(id).catch(() => {});
+    };
+  }
+
+  if (cfg.dryRun) {
+    return {
+      async buy(t, lamportsIn, minTokens) {
+        log(`[DRY_RUN] buy ${t.symbol} ${t.mint}: ${lamportsIn} lamports for >= ${minTokens} tokens (not sent)`);
+        return { signature: `dry-run-${t.mint}`, tokens: minTokens };
+      },
+      async sell(p, minLamportsOut) {
+        log(`[DRY_RUN] sell ${p.mint}: ${p.tokens} tokens for >= ${minLamportsOut} lamports (not sent)`);
+        return { signature: `dry-run-${p.mint}`, lamportsOut: minLamportsOut };
+      },
+      watchCurve,
+      initialCurve: () => initial,
+    };
+  }
+
+  const payer = wallet!;
+  const tipAccounts = await fetchTipAccounts(fetchFn, cfg.jitoBlockEngineUrl);
+  let latest: BlockhashWithExpiryBlockHeight = await conn.getLatestBlockhash("confirmed");
+  setInterval(() => {
+    conn.getLatestBlockhash("confirmed").then(
+      (b) => {
+        latest = b;
+      },
+      (e) => log(`blockhash refresh failed: ${errMsg(e)}`),
+    );
+  }, BLOCKHASH_REFRESH_MS);
+  log(`trader live: ${tipAccounts.length} jito tip accounts, wallet ${payer.publicKey.toBase58()}`);
+
+  const context = (bh: BlockhashWithExpiryBlockHeight): TxContext => ({
+    global: global!,
+    payer,
+    blockhash: bh.blockhash,
+    tipAccount: tipAccounts[Math.floor(Math.random() * tipAccounts.length)]!,
+    tipLamports: cfg.jitoTipLamports,
+    priorityFeeMicroLamports: cfg.priorityFeeMicroLamports,
+  });
+
+  /** Sends the same tx as a Jito bundle and through the RPC; fails only if both fail. */
+  async function submit(tx: VersionedTransaction, skipPreflight: boolean): Promise<string> {
+    const raw = tx.serialize();
+    const signature = bs58.encode(tx.signatures[0]!);
+    const [jito, rpc] = await Promise.allSettled([
+      sendBundle(fetchFn, cfg.jitoBlockEngineUrl, Buffer.from(raw).toString("base64")),
+      conn.sendRawTransaction(raw, { skipPreflight, preflightCommitment: "processed" }),
+    ]);
+    if (jito.status === "rejected") log(`jito send ${signature} failed: ${errMsg(jito.reason)}`);
+    if (rpc.status === "rejected") log(`rpc send ${signature} failed: ${errMsg(rpc.reason)}`);
+    if (jito.status === "rejected" && rpc.status === "rejected") throw new Error(`tx ${signature} was not sent`);
+    return signature;
+  }
+
+  async function confirm(signature: string, bh: BlockhashWithExpiryBlockHeight): Promise<void> {
+    let result;
+    try {
+      result = await conn.confirmTransaction(
+        { signature, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight },
+        "confirmed",
+      );
+    } catch (e) {
+      // An expiry race or a dropped websocket can hide a landed tx: ask once before giving up.
+      const status = await conn.getSignatureStatus(signature, { searchTransactionHistory: true }).then(
+        (r) => r.value,
+        () => null,
+      );
+      const s = status?.confirmationStatus;
+      if (status && !status.err && (s === "confirmed" || s === "finalized")) return;
+      throw e;
+    }
+    if (result.value.err) throw new Error(`tx ${signature} failed: ${JSON.stringify(result.value.err)}`);
+  }
+
+  async function readOr(what: string, read: () => Promise<bigint | null>, fallback: bigint): Promise<bigint> {
+    for (let i = 0; i < READ_ATTEMPTS; i++) {
+      if (i > 0) await sleep(READ_RETRY_MS);
+      try {
+        const v = await read();
+        if (v !== null) return v;
+      } catch (e) {
+        log(`read ${what} failed: ${errMsg(e)}`);
+      }
+    }
+    log(`could not read ${what}, using ${fallback}`);
+    return fallback;
+  }
+
+  return {
+    async buy(t, lamportsIn, minTokens) {
+      const bh = latest;
+      const tx = await buildBuyTx(context(bh), t, lamportsIn, minTokens);
+      // No preflight: at block 0 the RPC may not see the new curve yet and would reject the buy.
+      const signature = await submit(tx, true);
+      log(`buy ${t.mint} sent: ${signature}`);
+      await confirm(signature, bh);
+      const ata = getAssociatedTokenAddressSync(new PublicKey(t.mint), payer.publicKey, true, tokenProgramId(t.tokenProgram));
+      // The buy instruction delivers exactly minTokens, so it is the fallback if the read fails.
+      const tokens = await readOr(
+        `token balance of ${ata.toBase58()}`,
+        async () => BigInt((await conn.getTokenAccountBalance(ata, "confirmed")).value.amount),
+        minTokens,
+      );
+      return { signature, tokens };
+    },
+
+    async sell(p, minLamportsOut) {
+      const info = await conn.getAccountInfo(new PublicKey(p.bondingCurve), "processed");
+      if (!info) throw new Error(`bonding curve ${p.bondingCurve} not found`);
+      const bh = latest;
+      const tx = await buildSellTx(context(bh), p, info, minLamportsOut);
+      // Preflight on: a sell that would fail is not sent, so retries do not burn fees.
+      const signature = await submit(tx, false);
+      log(`sell ${p.mint} sent: ${signature}`);
+      await confirm(signature, bh);
+      // Proceeds = wallet delta + network fee + tip (the wallet pays both in this tx).
+      const lamportsOut = await readOr(
+        `sell proceeds of ${signature}`,
+        async () => {
+          const r = await conn.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+          if (!r?.meta) return null;
+          return BigInt(r.meta.postBalances[0]! - r.meta.preBalances[0]! + r.meta.fee + cfg.jitoTipLamports);
+        },
+        minLamportsOut,
+      );
+      return { signature, lamportsOut };
+    },
+
+    watchCurve,
+    initialCurve: () => initial,
+  };
 }
