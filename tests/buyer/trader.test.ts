@@ -26,7 +26,9 @@ import type { Position } from "../../src/shared/db.js";
 import type { TokenDetected } from "../../src/shared/messages.js";
 
 type PumpSdk = typeof import("@pump-fun/pump-sdk");
-const sdk = createRequire(import.meta.url)("@pump-fun/pump-sdk") as PumpSdk;
+const require = createRequire(import.meta.url);
+const sdk = require("@pump-fun/pump-sdk") as PumpSdk;
+const localIdl = require("../../src/idl/pump.json") as { instructions: { name: string; discriminator: number[] }[] };
 const ixCoder = sdk.getPumpProgram({} as Connection).coder.instruction as unknown as BorshInstructionCoder;
 
 const pk = () => Keypair.generate().publicKey;
@@ -85,19 +87,18 @@ function curveAccount(o: { vSol: bigint; vTok: bigint; complete?: boolean; creat
   return { data: Buffer.concat([disc, body]), owner: sdk.PUMP_PROGRAM_ID, lamports: 1, executable: false };
 }
 
+/** One fee recipient per list (zero keys are skipped), so recipient picks are deterministic. */
 function fakeGlobal() {
   return {
     feeRecipient: pk(),
-    feeRecipients: [pk(), pk()],
+    feeRecipients: [PublicKey.default],
     reservedFeeRecipient: pk(),
-    reservedFeeRecipients: [pk()],
+    reservedFeeRecipients: [PublicKey.default],
+    buybackFeeRecipients: [pk(), PublicKey.default],
     initialVirtualTokenReserves: new BN(CURVE.virtualTokenReserves.toString()),
     initialVirtualSolReserves: new BN(CURVE.virtualSolReserves.toString()),
-    initialRealTokenReserves: new BN("793100000000000"),
-    tokenTotalSupply: new BN("1000000000000000"),
-    // newBondingCurve copies this into isMayhemMode; the trader must not.
+    // The global feature flag must not make every coin a mayhem coin.
     mayhemModeEnabled: true,
-    whitelistedQuoteMints: [],
   } as unknown as import("@pump-fun/pump-sdk").Global;
 }
 
@@ -240,23 +241,53 @@ describe("pump trader, transaction building (offline)", () => {
     expect(ixs[2]!.keys[5]!.pubkey.equals(TOKEN_2022_PROGRAM_ID)).toBe(true);
 
     const buy = ixs[3]!;
-    const decoded = ixCoder.decode(buy.data) as { name: string; data: Record<string, BN> };
-    expect(decoded.name).toBe("buy");
-    expect(decoded.data.amount!.toString()).toBe("2000000");
-    expect(decoded.data.maxSolCost!.toString()).toBe("100000000");
+    const disc = localIdl.instructions.find((i) => i.name === "buy_exact_sol_in")!.discriminator;
+    expect([...buy.data.subarray(0, 8)]).toEqual(disc);
+    const decoded = ixCoder.decode(buy.data) as { name: string; data: Record<string, unknown> };
+    expect(decoded.name).toBe("buyExactSolIn");
+    expect(String(decoded.data.spendableSolIn)).toBe("100000000");
+    expect(String(decoded.data.minTokensOut)).toBe("2000000");
+    expect(decoded.data.trackVolume).toEqual({ 0: true });
+    expect(decoded.data.partialFill).toEqual({ 0: false });
     const keys = buy.keys.map((k) => k.pubkey.toBase58());
     expect(keys[2]).toBe(t.mint);
     expect(keys[3]).toBe(sdk.bondingCurvePda(new PublicKey(t.mint)).toBase58());
     expect(keys[6]).toBe(c.payer.publicKey.toBase58());
     expect(keys[8]).toBe(TOKEN_2022_PROGRAM_ID.toBase58());
     expect(keys[9]).toBe(sdk.creatorVaultPda(new PublicKey(t.coinCreator)).toBase58());
-    const normalRecipients = [c.global.feeRecipient, ...c.global.feeRecipients].map((k) => k.toBase58());
-    expect(normalRecipients).toContain(keys[1]);
+    expect(keys[1]).toBe(c.global.feeRecipient.toBase58());
+
+    // Same accounts, flags and remaining accounts as the SDK's own `buy` builder.
+    const sdkBuy = await sdk.PUMP_SDK.getBuyInstructionRaw({
+      user: c.payer.publicKey,
+      mint: new PublicKey(t.mint),
+      creator: new PublicKey(t.coinCreator),
+      amount: new BN(1),
+      solAmount: new BN(1),
+      feeRecipient: c.global.feeRecipient,
+      buybackFeeRecipient: c.global.buybackFeeRecipients[0]!,
+      tokenProgram: TOKEN_2022_PROGRAM_ID,
+    });
+    const meta = (ks: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[]) =>
+      ks.map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable]);
+    expect(meta(buy.keys)).toEqual(meta(sdkBuy.keys));
 
     const tip = ixs[4]!;
     expect(tip.keys[0]!.pubkey.equals(c.payer.publicKey)).toBe(true);
     expect(tip.keys[1]!.pubkey.equals(c.tipAccount)).toBe(true);
     expect(tip.data.readBigUInt64LE(4)).toBe(1_000_000n);
+  });
+
+  it("pays the mayhem fee recipient for a mayhem coin", async () => {
+    const c = ctx();
+    const ixs = decompile(await buildBuyTx(c, token({ isMayhemMode: true }), 1n, 1n));
+    expect(ixs[3]!.keys[1]!.pubkey.equals(c.global.reservedFeeRecipient)).toBe(true);
+  });
+
+  it("refuses to build a buy when Global lists no buyback recipient", async () => {
+    const c = ctx();
+    c.global.buybackFeeRecipients = [PublicKey.default];
+    await expect(buildBuyTx(c, token(), 1n, 1n)).rejects.toThrow(/buyback/);
   });
 
   it("builds the sell from the live curve account", async () => {

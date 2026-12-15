@@ -55,9 +55,8 @@ qu'un passage en réel ne les reprenne jamais.
 3. Gardez sur le wallet de quoi payer les frais : tip Jito (`JITO_TIP_LAMPORTS`), frais de
    priorité, et la création du compte de tokens à chaque achat.
 
-L'achat reçoit exactement le minimum de tokens accepté (`BUY_SOL` moins `SLIPPAGE_BPS`) et
-dépense au plus `BUY_SOL`. La dépense réelle est donc souvent un peu sous `BUY_SOL`. La cible
-de revente est calculée sur `BUY_SOL`.
+L'achat dépense exactement `BUY_SOL` (frais pump.fun compris) et échoue s'il recevrait moins
+que le minimum accepté (`SLIPPAGE_BPS`). La cible de revente est calculée sur `BUY_SOL`.
 
 ## Attention
 

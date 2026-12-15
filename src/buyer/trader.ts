@@ -1,6 +1,11 @@
 import anchor from "@coral-xyz/anchor";
 import type { Global } from "@pump-fun/pump-sdk";
-import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  createAssociatedTokenAccountIdempotentInstruction,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
 import {
   ComputeBudgetProgram,
   PublicKey,
@@ -23,8 +28,8 @@ import type { CurveState } from "./strategy.js";
 // The SDK's ESM build does not load under Node ESM (a dependency imports named
 // exports from CommonJS anchor), so use its CommonJS build.
 const pump = createRequire(import.meta.url)("@pump-fun/pump-sdk") as typeof import("@pump-fun/pump-sdk");
-// Offline program: only its coder is used, the connection is never touched.
-const pumpCoder = pump.getPumpProgram({} as Connection).coder;
+// Offline program: only builds instructions, the connection is never touched.
+const pumpProgram = pump.getPumpProgram({} as Connection);
 // anchor is CommonJS and its BN re-export is invisible to Node's named-export detection.
 const { BN } = anchor;
 
@@ -85,10 +90,18 @@ function signTx(ctx: TxContext, ixs: TransactionInstruction[]): VersionedTransac
   return tx;
 }
 
+/** A listed Global buyback wallet, picked at random as the SDK does for SOL curves. */
+function buybackRecipient(global: Global): PublicKey {
+  const listed = global.buybackFeeRecipients.filter((k) => !k.equals(PublicKey.default));
+  if (listed.length === 0) throw new Error("Global lists no buyback fee recipient");
+  return listed[Math.floor(Math.random() * listed.length)]!;
+}
+
 /**
- * Block-0 buy, built from cached state only. The curve may not be visible to our RPC yet,
- * so it is synthesized as a fresh curve (Global) owned by the coin creator. The program
- * buys exactly `minTokens`, paying at most `lamportsIn` (fees included).
+ * Block-0 buy, built from cached state only (the curve may not be visible to our RPC yet).
+ * `buy_exact_sol_in` spends exactly `lamportsIn`, fees included, and requires at least
+ * `minTokens`. The SDK has no builder for it: its accounts are the IDL's, resolved like the
+ * SDK's `buy` (same fee recipient, creator vault and remaining accounts).
  */
 export async function buildBuyTx(
   ctx: TxContext,
@@ -96,28 +109,29 @@ export async function buildBuyTx(
   lamportsIn: bigint,
   minTokens: bigint,
 ): Promise<VersionedTransaction> {
-  // newBondingCurve copies Global.mayhemModeEnabled into isMayhemMode, which would pick the
-  // mayhem fee recipient. TokenDetected does not carry the coin's mayhem flag: assume false.
-  const bondingCurve = { ...pump.newBondingCurve(ctx.global), creator: new PublicKey(t.coinCreator), isMayhemMode: false };
-  const ixs = await pump.PUMP_SDK.buyInstructions({
-    global: ctx.global,
-    bondingCurveAccountInfo: {
-      data: await pumpCoder.accounts.encode("bondingCurve", bondingCurve),
-      owner: pump.PUMP_PROGRAM_ID,
-      lamports: 0,
-      executable: false,
-    },
-    bondingCurve,
-    // null: the SDK adds createAssociatedTokenAccountIdempotent under `tokenProgram`.
-    associatedUserAccountInfo: null,
-    mint: new PublicKey(t.mint),
-    user: ctx.payer.publicKey,
-    amount: bn(minTokens),
-    solAmount: bn(lamportsIn),
-    slippage: 0, // max_sol_cost = lamportsIn exactly
-    tokenProgram: tokenProgramId(t.tokenProgram),
-  });
-  return signTx(ctx, ixs);
+  const mint = new PublicKey(t.mint);
+  const user = ctx.payer.publicKey;
+  const tokenProgram = tokenProgramId(t.tokenProgram);
+  const associatedUser = getAssociatedTokenAddressSync(mint, user, true, tokenProgram);
+  const buy = await pumpProgram.methods
+    .buyExactSolIn(bn(lamportsIn), bn(minTokens), { 0: true }, { 0: false }) // track_volume, partial_fill
+    .accountsPartial({
+      feeRecipient: pump.getFeeRecipient(ctx.global, t.isMayhemMode),
+      mint,
+      associatedUser,
+      user,
+      creatorVault: pump.creatorVaultPda(new PublicKey(t.coinCreator)),
+      tokenProgram,
+    })
+    .remainingAccounts([
+      { pubkey: pump.bondingCurveV2Pda(mint), isWritable: false, isSigner: false },
+      { pubkey: buybackRecipient(ctx.global), isWritable: true, isSigner: false },
+    ])
+    .instruction();
+  return signTx(ctx, [
+    createAssociatedTokenAccountIdempotentInstruction(user, associatedUser, user, mint, tokenProgram),
+    buy,
+  ]);
 }
 
 /** Sells the whole position for at least `minLamportsOut`, using the live curve account. */
@@ -242,6 +256,7 @@ export async function createPumpTrader(
   }
 
   const payer = wallet!;
+  buybackRecipient(global!); // fail at start-up rather than on the first buy
   const tipAccounts = await fetchTipAccounts(fetchFn, cfg.jitoBlockEngineUrl);
   let latest: BlockhashWithExpiryBlockHeight = await conn.getLatestBlockhash("confirmed");
   setInterval(() => {
@@ -325,7 +340,7 @@ export async function createPumpTrader(
       log(`buy ${t.mint} sent: ${signature}`);
       await confirm(signature, bh);
       const ata = getAssociatedTokenAddressSync(new PublicKey(t.mint), payer.publicKey, true, tokenProgramId(t.tokenProgram));
-      // The buy instruction delivers exactly minTokens, so it is the fallback if the read fails.
+      // buy_exact_sol_in delivers at least minTokens: the safe floor if the read fails.
       const tokens = await readOr(
         `token balance of ${ata.toBase58()}`,
         async () => BigInt((await conn.getTokenAccountBalance(ata, "confirmed")).value.amount),
