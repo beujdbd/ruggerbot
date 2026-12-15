@@ -346,3 +346,105 @@ describe("jito client", () => {
     await expect(sendBundle(fetch as unknown as typeof globalThis.fetch, "https://be.example", "AQID")).rejects.toThrow(/bad/);
   });
 });
+
+describe("pump trader, live send and confirm (fake RPC, fake Jito)", () => {
+  const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as Response;
+
+  /** A Global account as the RPC returns it, built with the SDK's own layout. */
+  function globalAccount(): AccountInfo<Buffer> {
+    const disc = Buffer.from(sdk.pumpIdl.accounts.find((a) => a.name === "Global")!.discriminator);
+    const info = (data: Buffer) => ({ data, owner: sdk.PUMP_PROGRAM_ID, lamports: 1, executable: false });
+    const g = sdk.PUMP_SDK.decodeGlobal(info(disc)); // zero-padded: every field at its default
+    g.feeRecipient = pk();
+    g.buybackFeeRecipients[0] = pk();
+    g.initialVirtualSolReserves = new BN(CURVE.virtualSolReserves.toString());
+    g.initialVirtualTokenReserves = new BN(CURVE.virtualTokenReserves.toString());
+    const coderTypes = sdk.getPumpProgram({} as Connection).coder.types as unknown as {
+      typeLayouts: Map<string, { encode(v: unknown, b: Buffer): number }>;
+    };
+    const buf = Buffer.alloc(4096);
+    const len = coderTypes.typeLayouts.get("global")!.encode(g, buf);
+    return info(Buffer.concat([disc, buf.subarray(0, len)]));
+  }
+
+  function live(o: { status: "confirmed" | null; blockHeight: number; curve?: AccountInfo<Buffer> }) {
+    const global = globalAccount();
+    const raw = {
+      getAccountInfo: vi.fn(async (key: PublicKey) => (key.equals(sdk.GLOBAL_PDA) ? global : (o.curve ?? null))),
+      getLatestBlockhash: vi.fn(async () => ({ blockhash: pk().toBase58(), lastValidBlockHeight: 100 })),
+      sendRawTransaction: vi.fn(async (_raw: Uint8Array, _opts: { skipPreflight: boolean }) => {
+        throw new Error("502 Bad Gateway");
+      }),
+      getBlockHeight: vi.fn(async () => o.blockHeight),
+      getSignatureStatuses: vi.fn(async () => ({
+        context: { slot: 1 },
+        value: [o.status ? { slot: 1, confirmations: 1, err: null, confirmationStatus: o.status } : null],
+      })),
+      getTokenAccountBalance: vi.fn(async () => ({
+        context: { slot: 1 },
+        value: { amount: "4242", decimals: 6, uiAmount: null },
+      })),
+      getTransaction: vi.fn(async () => ({ meta: { preBalances: [1_000_000_000], postBalances: [1_150_000_000], fee: 5_000 } })),
+    };
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const { method } = JSON.parse(init.body as string) as { method: string };
+      if (method === "getTipAccounts") return ok({ jsonrpc: "2.0", id: 1, result: [pk().toBase58()] });
+      throw new DOMException("This operation was aborted", "AbortError");
+    });
+    const logs: string[] = [];
+    const start = () =>
+      createPumpTrader({ ...cfg, dryRun: false }, raw as unknown as Connection, Keypair.generate(), {
+        fetch: fetch as unknown as typeof globalThis.fetch,
+        log: (s) => logs.push(s),
+      });
+    return { raw, fetch, logs, start };
+  }
+
+  it("buy resolves with the ATA amount when both sends failed but the tx landed", async () => {
+    const f = live({ status: "confirmed", blockHeight: 50 });
+    const trader = await f.start();
+    const r = await trader.buy(token(), 100_000_000n, 1_000n);
+    expect(r.tokens).toBe(4242n);
+    expect(r.signature.length).toBeGreaterThan(60);
+    expect(f.raw.sendRawTransaction.mock.calls[0]![1]).toMatchObject({ skipPreflight: true });
+    await vi.waitFor(() => {
+      expect(f.logs.some((l) => l.includes("jito send") && l.includes("aborted"))).toBe(true);
+      expect(f.logs.some((l) => l.includes("rpc send") && l.includes("502"))).toBe(true);
+    });
+  });
+
+  it("buy throws when both sends failed and the blockhash expired with no status", async () => {
+    const f = live({ status: null, blockHeight: 101 });
+    const trader = await f.start();
+    await expect(trader.buy(token(), 100_000_000n, 1_000n)).rejects.toThrow(/did not land/);
+    expect(f.raw.getTokenAccountBalance).not.toHaveBeenCalled();
+  });
+
+  it("retries confirmation after an RPC error instead of failing the buy", async () => {
+    const f = live({ status: "confirmed", blockHeight: 50 });
+    f.raw.getBlockHeight.mockRejectedValueOnce(new Error("429 Too Many Requests"));
+    const trader = await f.start();
+    expect((await trader.buy(token(), 100_000_000n, 1_000n)).tokens).toBe(4242n);
+    expect(f.raw.getBlockHeight).toHaveBeenCalledTimes(2);
+    expect(f.logs.some((l) => l.includes("429") && l.includes("retrying"))).toBe(true);
+  });
+
+  it("buy throws when the tx landed and failed on chain", async () => {
+    const f = live({ status: "confirmed", blockHeight: 50 });
+    f.raw.getSignatureStatuses.mockResolvedValue({
+      context: { slot: 1 },
+      value: [{ slot: 1, confirmations: 1, err: { InstructionError: [3, { Custom: 6002 }] }, confirmationStatus: "confirmed" }],
+    } as never);
+    const trader = await f.start();
+    await expect(trader.buy(token(), 100_000_000n, 1_000n)).rejects.toThrow(/failed: .*6002/);
+  });
+
+  it("sell resolves with the proceeds when both sends failed but the tx landed", async () => {
+    const p = position({ tokens: 5_000n });
+    const f = live({ status: "confirmed", blockHeight: 50, curve: curveAccount({ vSol: 1n, vTok: 1n }) });
+    const trader = await f.start();
+    const r = await trader.sell(p, 900n);
+    expect(r.lamportsOut).toBe(150_000_000n + 5_000n + BigInt(cfg.jitoTipLamports));
+    expect(f.raw.sendRawTransaction.mock.calls[0]![1]).toMatchObject({ skipPreflight: false });
+  });
+});

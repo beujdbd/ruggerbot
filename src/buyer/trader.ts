@@ -57,6 +57,10 @@ const BLOCKHASH_REFRESH_MS = 2_000;
 const READ_ATTEMPTS = 3;
 const READ_RETRY_MS = 500;
 const JITO_TIMEOUT_MS = 5_000;
+const CONFIRM_POLL_MS = 400;
+
+/** A definitive failure: the tx landed and failed, or can no longer land. */
+class TxFailed extends Error {}
 
 function tokenProgramId(name: string): PublicKey {
   if (name === "spl-token") return TOKEN_PROGRAM_ID;
@@ -266,7 +270,7 @@ export async function createPumpTrader(
       },
       (e) => log(`blockhash refresh failed: ${errMsg(e)}`),
     );
-  }, BLOCKHASH_REFRESH_MS);
+  }, BLOCKHASH_REFRESH_MS).unref();
   log(`trader live: ${tipAccounts.length} jito tip accounts, wallet ${payer.publicKey.toBase58()}`);
 
   const context = (bh: BlockhashWithExpiryBlockHeight): TxContext => ({
@@ -279,42 +283,45 @@ export async function createPumpTrader(
   });
 
   /**
-   * Sends the same tx as a Jito bundle and through the RPC (same signature, so it lands once).
-   * Resolves as soon as one leg accepts it; fails only if both fail.
+   * Sends the same signed tx as a Jito bundle and through the RPC (same signature, so it
+   * lands at most once). Fire and forget: a send error proves nothing (a timed-out Jito call
+   * or an RPC 429/502 may already have forwarded the tx), so only confirm() decides.
    */
-  async function submit(tx: VersionedTransaction, skipPreflight: boolean): Promise<string> {
+  function submit(tx: VersionedTransaction, skipPreflight: boolean): string {
     const raw = tx.serialize();
     const signature = bs58.encode(tx.signatures[0]!);
-    const jito = sendBundle(fetchFn, cfg.jitoBlockEngineUrl, Buffer.from(raw).toString("base64"));
-    const rpc = conn.sendRawTransaction(raw, { skipPreflight, preflightCommitment: "processed" });
-    jito.catch((e) => log(`jito send ${signature} failed: ${errMsg(e)}`));
-    rpc.catch((e) => log(`rpc send ${signature} failed: ${errMsg(e)}`));
-    try {
-      await Promise.any([jito, rpc]);
-    } catch {
-      throw new Error(`tx ${signature} was not sent`);
-    }
+    sendBundle(fetchFn, cfg.jitoBlockEngineUrl, Buffer.from(raw).toString("base64")).catch((e) =>
+      log(`jito send ${signature} failed: ${errMsg(e)}`),
+    );
+    conn
+      .sendRawTransaction(raw, { skipPreflight, preflightCommitment: "processed" })
+      .catch((e) => log(`rpc send ${signature} failed: ${errMsg(e)}`));
     return signature;
   }
 
-  async function confirm(signature: string, bh: BlockhashWithExpiryBlockHeight): Promise<void> {
-    let result;
-    try {
-      result = await conn.confirmTransaction(
-        { signature, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight },
-        "confirmed",
-      );
-    } catch (e) {
-      // An expiry race or a dropped websocket can hide a landed tx: ask once before giving up.
-      const status = await conn.getSignatureStatus(signature, { searchTransactionHistory: true }).then(
-        (r) => r.value,
-        () => null,
-      );
-      const s = status?.confirmationStatus;
-      if (status && !status.err && (s === "confirmed" || s === "finalized")) return;
-      throw e;
+  /**
+   * Resolves once the tx is confirmed. Throws only on a definitive answer: the tx landed and
+   * failed, or the blockhash expired and the tx is nowhere. RPC errors are retried.
+   */
+  async function confirm(signature: string, lastValidBlockHeight: number): Promise<void> {
+    for (;;) {
+      try {
+        // Height first: once the confirmed height is past lastValidBlockHeight the tx can no
+        // longer land, so a status read afterwards is final.
+        const expired = (await conn.getBlockHeight("confirmed")) > lastValidBlockHeight;
+        const status = (await conn.getSignatureStatuses([signature], { searchTransactionHistory: expired })).value[0];
+        const level = status?.confirmationStatus;
+        if (level === "confirmed" || level === "finalized") {
+          if (status!.err) throw new TxFailed(`tx ${signature} failed: ${JSON.stringify(status!.err)}`);
+          return;
+        }
+        if (expired && !status) throw new TxFailed(`tx ${signature} did not land before its blockhash expired`);
+      } catch (e) {
+        if (e instanceof TxFailed) throw e;
+        log(`confirm ${signature}: ${errMsg(e)}, retrying`);
+      }
+      await sleep(CONFIRM_POLL_MS);
     }
-    if (result.value.err) throw new Error(`tx ${signature} failed: ${JSON.stringify(result.value.err)}`);
   }
 
   async function readOr(what: string, read: () => Promise<bigint | null>, fallback: bigint): Promise<bigint> {
@@ -336,9 +343,9 @@ export async function createPumpTrader(
       const bh = latest;
       const tx = await buildBuyTx(context(bh), t, lamportsIn, minTokens);
       // No preflight: at block 0 the RPC may not see the new curve yet and would reject the buy.
-      const signature = await submit(tx, true);
+      const signature = submit(tx, true);
       log(`buy ${t.mint} sent: ${signature}`);
-      await confirm(signature, bh);
+      await confirm(signature, bh.lastValidBlockHeight);
       const ata = getAssociatedTokenAddressSync(new PublicKey(t.mint), payer.publicKey, true, tokenProgramId(t.tokenProgram));
       // buy_exact_sol_in delivers at least minTokens: the safe floor if the read fails.
       const tokens = await readOr(
@@ -356,9 +363,9 @@ export async function createPumpTrader(
       const tx = await buildSellTx(context(bh), p, info, minLamportsOut);
       // Preflight on: a failing sell never lands (the RPC rejects it, Jito drops failing
       // bundles), so retries on each curve update do not burn fees.
-      const signature = await submit(tx, false);
+      const signature = submit(tx, false);
       log(`sell ${p.mint} sent: ${signature}`);
-      await confirm(signature, bh);
+      await confirm(signature, bh.lastValidBlockHeight);
       // Proceeds = wallet delta + network fee + tip (the wallet pays both in this tx).
       const lamportsOut = await readOr(
         `sell proceeds of ${signature}`,
