@@ -1,4 +1,4 @@
-import { BN } from "@coral-xyz/anchor";
+import anchor from "@coral-xyz/anchor";
 import type { Global } from "@pump-fun/pump-sdk";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
@@ -25,6 +25,8 @@ import type { CurveState } from "./strategy.js";
 const pump = createRequire(import.meta.url)("@pump-fun/pump-sdk") as typeof import("@pump-fun/pump-sdk");
 // Offline program: only its coder is used, the connection is never touched.
 const pumpCoder = pump.getPumpProgram({} as Connection).coder;
+// anchor is CommonJS and its BN re-export is invisible to Node's named-export detection.
+const { BN } = anchor;
 
 export interface Trader {
   buy(t: TokenDetected, lamportsIn: bigint, minTokens: bigint): Promise<{ signature: string; tokens: bigint }>;
@@ -62,7 +64,7 @@ function tokenProgramId(name: string): PublicKey {
 }
 
 const bn = (v: bigint) => new BN(v.toString());
-const big = (v: BN) => BigInt(v.toString());
+const big = (v: { toString(): string }) => BigInt(v.toString());
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
