@@ -12,7 +12,8 @@ const SOL_QUOTES = new Set([
 
 export function createWatcherHandler(deps: {
   db: Db;
-  broadcast: (m: TokenDetected) => void;
+  /** Returns the number of buyers the message reached. */
+  broadcast: (m: TokenDetected) => number;
   minLamports: number;
   now: () => number;
   listMothers: () => Set<string>;
@@ -60,7 +61,9 @@ export function createWatcherHandler(deps: {
         signature,
         detectedAtMs: now(),
       };
-      broadcast(msg);
+      const buyers = broadcast(msg);
+      log?.(`detected: ${msg.symbol} mint ${msg.mint} creator ${wallet} sig ${signature}, sent to ${buyers} buyer(s)`);
+      if (buyers === 0) log?.(`warning: no buyer connected, ${msg.mint} will not be bought`);
       return msg;
     },
 

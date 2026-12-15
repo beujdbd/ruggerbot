@@ -1,17 +1,16 @@
-import { Connection, PublicKey, type ParsedTransactionWithMeta } from "@solana/web3.js";
+import { Connection, PublicKey } from "@solana/web3.js";
 import { startBusServer } from "../bus/server.js";
 import { loadConfig } from "../shared/config.js";
 import { openDb } from "../shared/db.js";
 import { PUMP_PROGRAM_ID } from "../shared/pumpfun.js";
 import { createWatcherHandler } from "./handler.js";
+import { fetchConfirmedTx, recentSignatures } from "./rpc.js";
 
 const REFRESH_MS = 60_000;
 const REPLAY_LIMIT = 50;
-const FETCH_ATTEMPTS = 3;
-const FETCH_RETRY_MS = 500;
 
 const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const cfg = loadConfig(process.env);
 const db = openDb(cfg.dbPath);
@@ -33,29 +32,10 @@ const handler = createWatcherHandler({
   log,
 });
 
-async function fetchTx(sig: string): Promise<ParsedTransactionWithMeta | null> {
-  for (let i = 0; i < FETCH_ATTEMPTS; i++) {
-    try {
-      const tx = await connection.getParsedTransaction(sig, {
-        maxSupportedTransactionVersion: 0,
-        commitment: "confirmed",
-      });
-      if (tx) return tx;
-    } catch (e) {
-      log(`fetch ${sig} failed: ${(e as Error).message}`);
-    }
-    await sleep(FETCH_RETRY_MS);
-  }
-  return null;
-}
-
 async function processMotherSig(sig: string): Promise<void> {
   try {
-    const tx = await fetchTx(sig);
-    if (!tx) {
-      log(`tx ${sig} not found`);
-      return;
-    }
+    const tx = await fetchConfirmedTx(connection, sig, { log, sleep });
+    if (!tx) return;
     for (const f of handler.onMotherTx(tx)) {
       log(`funding: mother ${f.mother} -> ${f.funded} (${f.lamports} lamports) sig ${f.signature}`);
     }
@@ -68,35 +48,39 @@ const subs = new Map<string, number>();
 
 async function replay(mother: string): Promise<void> {
   try {
-    const sigs = await connection.getSignaturesForAddress(new PublicKey(mother), { limit: REPLAY_LIMIT });
-    for (const s of sigs.reverse()) if (!s.err) await processMotherSig(s.signature);
+    for (const sig of await recentSignatures(connection, mother, REPLAY_LIMIT)) await processMotherSig(sig);
   } catch (e) {
     log(`replay ${mother} failed: ${(e as Error).message}`);
   }
 }
 
+/** Never throws: it runs at start-up and from a timer, where a throw would kill the watcher. */
 function syncMothers(): void {
-  const current = mothers();
-  for (const m of current) {
-    if (subs.has(m)) continue;
-    subs.set(
-      m,
-      connection.onLogs(
-        new PublicKey(m),
-        (l) => {
-          if (!l.err) void processMotherSig(l.signature);
-        },
-        "processed",
-      ),
-    );
-    log(`watching mother ${m}`);
-    void replay(m);
-  }
-  for (const [m, id] of subs) {
-    if (current.has(m)) continue;
-    subs.delete(m);
-    void connection.removeOnLogsListener(id).catch(() => {});
-    log(`unwatched mother ${m}`);
+  try {
+    const current = mothers();
+    for (const m of current) {
+      if (subs.has(m)) continue;
+      subs.set(
+        m,
+        connection.onLogs(
+          new PublicKey(m),
+          (l) => {
+            if (!l.err) void processMotherSig(l.signature);
+          },
+          "processed",
+        ),
+      );
+      log(`watching mother ${m}`);
+      void replay(m);
+    }
+    for (const [m, id] of subs) {
+      if (current.has(m)) continue;
+      subs.delete(m);
+      void connection.removeOnLogsListener(id).catch(() => {});
+      log(`unwatched mother ${m}`);
+    }
+  } catch (e) {
+    log(`sync mothers failed, retrying in ${REFRESH_MS / 1000} s: ${(e as Error).message}`);
   }
 }
 
@@ -104,8 +88,7 @@ const pumpSub = connection.onLogs(
   PUMP_PROGRAM_ID,
   (l) => {
     try {
-      const msg = handler.onPumpLogs(l.signature, l.logs, l.err);
-      if (msg) log(`detected: ${msg.symbol} mint ${msg.mint} creator ${msg.creator} sig ${msg.signature}`);
+      handler.onPumpLogs(l.signature, l.logs, l.err);
     } catch (e) {
       log(`pump logs ${l.signature} failed: ${(e as Error).message}`);
     }

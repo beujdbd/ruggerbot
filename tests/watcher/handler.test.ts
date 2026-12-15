@@ -52,20 +52,25 @@ function fundingTx(mother: string, dest: string, lamports: number): ParsedTransa
   } as unknown as ParsedTransactionWithMeta;
 }
 
-function setup() {
+function setup(clients = 1) {
   const db = openDb(":memory:");
   const mother = key();
   db.addMother(mother);
   const sent: TokenDetected[] = [];
+  const logs: string[] = [];
   const mk = () =>
     createWatcherHandler({
       db,
-      broadcast: (m) => sent.push(m),
+      broadcast: (m) => {
+        sent.push(m);
+        return clients;
+      },
       minLamports: 0.1 * SOL,
       now: () => 1234,
       listMothers: () => new Set(db.listMothers().map((m) => m.addr)),
+      log: (s) => logs.push(s),
     });
-  return { db, mother, sent, mk };
+  return { db, mother, sent, logs, mk };
 }
 
 describe("watcher handler", () => {
@@ -82,6 +87,27 @@ describe("watcher handler", () => {
     expect(sent).toHaveLength(1);
     expect(r).toEqual(sent[0]);
     expect(r).toMatchObject({ type: "token_detected", mint, creator: a, coinCreator, isMayhemMode: false, signature: "s1", detectedAtMs: 1234, symbol: "TST", tokenProgram: "spl-token" });
+  });
+
+  it("logs each detection with the number of buyers it reached", () => {
+    const { mother, logs, mk } = setup(2);
+    const h = mk();
+    const a = key();
+    h.onMotherTx(fundingTx(mother, a, SOL));
+    const mint = key();
+    h.onPumpLogs("s", createLogs({ user: a, creator: a, mint }), null);
+    expect(logs.some((l) => l.includes(mint) && l.includes("2 buyer(s)"))).toBe(true);
+    expect(logs.some((l) => l.includes("warning"))).toBe(false);
+  });
+
+  it("warns when a detection reached no buyer", () => {
+    const { mother, logs, mk } = setup(0);
+    const h = mk();
+    const a = key();
+    h.onMotherTx(fundingTx(mother, a, SOL));
+    const mint = key();
+    h.onPumpLogs("s", createLogs({ user: a, creator: a, mint }), null);
+    expect(logs.some((l) => l.includes("warning") && l.includes("no buyer") && l.includes(mint))).toBe(true);
   });
 
   it("maps the mayhem flag", () => {

@@ -127,6 +127,16 @@ describe("bus", () => {
     expect(await got).toEqual(msg);
   }, 5000);
 
+  it("broadcast returns the number of connected clients", async () => {
+    const port = await freePort();
+    const server = startBusServer(port);
+    cleanups.push(() => server.close());
+    expect(server.broadcast(msg)).toBe(0);
+    const c = connectBus(`ws://127.0.0.1:${port}`, () => {}, { maxBackoffMs: 200 });
+    cleanups.push(() => c.close());
+    await vi.waitFor(() => expect(server.broadcast(msg)).toBe(1));
+  });
+
   it("reports EADDRINUSE through onError", async () => {
     const port = await freePort();
     const first = startBusServer(port);

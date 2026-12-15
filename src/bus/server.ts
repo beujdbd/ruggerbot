@@ -9,7 +9,8 @@ export function startBusServer(
   port: number,
   opts: { onError?: (err: Error) => void } = {},
 ): {
-  broadcast(m: TokenDetected): void;
+  /** Returns the number of connected clients the message was sent to. */
+  broadcast(m: TokenDetected): number;
   close(): Promise<void>;
 } {
   const wss = new WebSocketServer({ host: "127.0.0.1", port, maxPayload: MAX_PAYLOAD });
@@ -21,7 +22,13 @@ export function startBusServer(
   return {
     broadcast(m) {
       const data = encodeMessage(m);
-      for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(data);
+      let sent = 0;
+      for (const c of wss.clients) {
+        if (c.readyState !== WebSocket.OPEN) continue;
+        c.send(data);
+        sent++;
+      }
+      return sent;
     },
     close() {
       return new Promise((resolve) => {
