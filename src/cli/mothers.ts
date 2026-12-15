@@ -1,5 +1,5 @@
 import { PublicKey } from "@solana/web3.js";
-import { loadConfig } from "../shared/config.js";
+import { dbPathFromEnv } from "../shared/config.js";
 import { openDb } from "../shared/db.js";
 
 const USAGE = "usage: mothers add <addr> [label] | list | remove <addr>";
@@ -22,8 +22,7 @@ const [cmd, arg, ...rest] = process.argv.slice(2);
 if (cmd !== "add" && cmd !== "list" && cmd !== "remove") fail(USAGE);
 const addr = cmd === "list" ? "" : validAddr(arg);
 
-const cfg = loadConfig(process.env);
-const db = openDb(cfg.dbPath);
+const db = openDb(dbPathFromEnv(process.env));
 try {
   if (cmd === "add") {
     db.addMother(addr, rest.join(" ") || undefined);

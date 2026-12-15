@@ -5,6 +5,7 @@ import {
   TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
   getAssociatedTokenAddressSync,
+  unpackAccount,
 } from "@solana/spl-token";
 import {
   ComputeBudgetProgram,
@@ -40,6 +41,8 @@ export interface Trader {
   watchCurve(bondingCurve: string, cb: (c: CurveState) => void): () => void;
   /** Initial curve of a fresh coin, read from the Global account at start-up and cached. */
   initialCurve(): CurveState;
+  /** The wallet's balance of `mint` (0 if it has no token account). Start-up only: one RPC call. */
+  tokenBalance(mint: string, tokenProgram: string): Promise<bigint>;
 }
 
 /** Everything a transaction needs, all cached: building one makes no RPC call. */
@@ -256,6 +259,8 @@ export async function createPumpTrader(
       },
       watchCurve,
       initialCurve: () => initial,
+      // A dry run never buys, so the wallet never holds a dry-run position's tokens.
+      tokenBalance: async () => 0n,
     };
   }
 
@@ -381,5 +386,12 @@ export async function createPumpTrader(
 
     watchCurve,
     initialCurve: () => initial,
+
+    async tokenBalance(mint, tokenProgram) {
+      const programId = tokenProgramId(tokenProgram);
+      const ata = getAssociatedTokenAddressSync(new PublicKey(mint), payer.publicKey, true, programId);
+      const info = await conn.getAccountInfo(ata, "confirmed");
+      return info ? unpackAccount(ata, info, programId).amount : 0n;
+    },
   };
 }

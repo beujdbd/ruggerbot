@@ -21,6 +21,8 @@ export type Config = {
   dbPath: string;
 };
 
+const DEFAULT_DB_PATH = "./data/ruggerbot.db";
+
 const num = (def: string) =>
   z.string().default(def).transform(Number).pipe(z.number().finite());
 const int = (def: string) =>
@@ -63,7 +65,7 @@ const schema = z.object({
     .transform((s) => s === "true"),
   WALLET_SECRET_KEY: z.string().optional(),
   BUS_PORT: int("8787"),
-  DB_PATH: z.string().min(1).default("./data/ruggerbot.db"),
+  DB_PATH: z.string().min(1).default(DEFAULT_DB_PATH),
 });
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -100,4 +102,14 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     busPort: v.BUS_PORT,
     dbPath: v.DB_PATH,
   };
+}
+
+/** DB_PATH alone, for the CLIs: they need no RPC or wallet settings. Empty means unset, as above. */
+export function dbPathFromEnv(env: Record<string, string | undefined>): string {
+  return env.DB_PATH || DEFAULT_DB_PATH;
+}
+
+/** The buyer's DB in dry run: its own file, so a live run never resumes or sells simulated positions. */
+export function dryRunDbPath(dbPath: string): string {
+  return dbPath.replace(/(\.db)?$/, ".dry-run.db");
 }

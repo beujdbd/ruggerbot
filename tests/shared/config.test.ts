@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { loadConfig } from "../../src/shared/config.js";
+import { dbPathFromEnv, dryRunDbPath, loadConfig } from "../../src/shared/config.js";
 
 const base = { RPC_HTTP_URL: "http://x", RPC_WS_URL: "ws://x" };
 
@@ -56,5 +56,21 @@ describe("loadConfig", () => {
     it.each(["0", "10000"])("accepts %s", (v) => {
       expect(() => loadConfig({ ...base, [key]: v })).not.toThrow();
     });
+  });
+});
+
+describe("dbPathFromEnv", () => {
+  it("reads DB_PATH alone, with the loadConfig default", () => {
+    expect(dbPathFromEnv({ DB_PATH: "/tmp/x.db" })).toBe("/tmp/x.db");
+    expect(dbPathFromEnv({})).toBe("./data/ruggerbot.db");
+    expect(dbPathFromEnv({ DB_PATH: "" })).toBe("./data/ruggerbot.db");
+    expect(dbPathFromEnv({})).toBe(loadConfig(base).dbPath);
+  });
+});
+
+describe("dryRunDbPath", () => {
+  it("names the dry-run file next to the live one", () => {
+    expect(dryRunDbPath("./data/ruggerbot.db")).toBe("./data/ruggerbot.dry-run.db");
+    expect(dryRunDbPath("state")).toBe("state.dry-run.db");
   });
 });

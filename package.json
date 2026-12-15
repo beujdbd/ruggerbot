@@ -9,7 +9,8 @@
     "test": "vitest run",
     "watcher": "tsx --env-file=.env src/watcher/index.ts",
     "buyer": "tsx --env-file=.env src/buyer/index.ts",
-    "mothers": "tsx --env-file=.env src/cli/mothers.ts"
+    "mothers": "tsx --env-file=.env src/cli/mothers.ts",
+    "positions": "tsx --env-file=.env src/cli/positions.ts"
   },
   "repository": {
     "type": "git",

@@ -58,6 +58,8 @@ class FakeTrader implements Trader {
     signature: `sell-${p.mint}`,
     lamportsOut: min,
   });
+  balanceCalls: { mint: string; tokenProgram: string }[] = [];
+  balanceImpl: (mint: string) => Promise<bigint> = async () => 0n;
 
   buy(t: TokenDetected, lamportsIn: bigint, minTokens: bigint) {
     this.buys.push({ t, lamportsIn, minTokens });
@@ -78,6 +80,10 @@ class FakeTrader implements Trader {
   initialCurve() {
     return INITIAL;
   }
+  tokenBalance(mint: string, tokenProgram: string) {
+    this.balanceCalls.push({ mint, tokenProgram });
+    return this.balanceImpl(mint);
+  }
   push(bondingCurve: string, c: CurveState) {
     this.watchers.get(bondingCurve)?.(c);
   }
@@ -97,6 +103,20 @@ const token = (n: number): TokenDetected => ({
 });
 
 const flush = () => new Promise<void>((r) => setImmediate(r));
+
+const stored = (mint: string, status: Position["status"], over: Partial<Position> = {}): Position => ({
+  mint,
+  bondingCurve: `Curve-${mint}`,
+  tokenProgram: "spl-token",
+  creator: "C",
+  lamportsIn: cfg.buyLamports,
+  tokens: MIN_TOKENS,
+  status,
+  buySig: "b",
+  sellSig: null,
+  lamportsOut: null,
+  ...over,
+});
 
 function setup(db: Db = openDb(":memory:")) {
   const trader = new FakeTrader();
@@ -269,25 +289,13 @@ describe("buyer engine", () => {
 
   it("resume() watches every open position stored in the db", async () => {
     const db = openDb(":memory:");
-    const stored = (mint: string, status: Position["status"]): Position => ({
-      mint,
-      bondingCurve: `Curve-${mint}`,
-      tokenProgram: "spl-token",
-      creator: "C",
-      lamportsIn: cfg.buyLamports,
-      tokens: MIN_TOKENS,
-      status,
-      buySig: "b",
-      sellSig: null,
-      lamportsOut: null,
-    });
     db.insertPosition(stored("A", "open"));
     db.insertPosition(stored("B", "open"));
     db.insertPosition(stored("C", "closed"));
     db.insertPosition(stored("D", "failed"));
     db.insertPosition(stored("E", "stuck"));
     const { trader, engine, position } = setup(db);
-    engine.resume();
+    await engine.resume();
     expect(trader.watchCalls.sort()).toEqual(["Curve-A", "Curve-B"]);
 
     trader.push("Curve-A", scaled(4n));
@@ -297,7 +305,7 @@ describe("buyer engine", () => {
     expect(position("B")?.status).toBe("open");
   });
 
-  it("resume() survives a curve it cannot watch", () => {
+  it("resume() survives a curve it cannot watch", async () => {
     const db = openDb(":memory:");
     for (const mint of ["A", "B"]) {
       db.insertPosition({
@@ -319,9 +327,86 @@ describe("buyer engine", () => {
       if (bc === "Curve-A") throw new Error("bad key");
       return watch(bc, cb);
     };
-    expect(() => engine.resume()).not.toThrow();
+    await expect(engine.resume()).resolves.toBeUndefined();
     expect(trader.watchers.has("Curve-B")).toBe(true);
     expect(logs.some((l) => l.includes("A") && l.includes("bad key"))).toBe(true);
+  });
+
+  it("resume() settles each pending row from the wallet's token balance", async () => {
+    const db = openDb(":memory:");
+    for (const mint of ["A", "B", "C"]) {
+      db.insertPosition(stored(mint, "pending", { tokenProgram: "token-2022", tokens: 0n, buySig: null }));
+    }
+    const { trader, logs, engine, position } = setup(db);
+    trader.balanceImpl = async (mint) => {
+      if (mint === "A") return 2n * MIN_TOKENS;
+      if (mint === "B") return 0n;
+      throw new Error("rpc down");
+    };
+    await engine.resume();
+
+    expect(trader.balanceCalls).toEqual(["A", "B", "C"].map((mint) => ({ mint, tokenProgram: "token-2022" })));
+    expect(position("A")).toMatchObject({ status: "open", tokens: 2n * MIN_TOKENS });
+    expect(position("B")?.status).toBe("failed");
+    // Unknown balance: keep the slot taken rather than guess.
+    expect(position("C")?.status).toBe("pending");
+    expect(logs.some((l) => l.includes("C") && l.includes("rpc down"))).toBe(true);
+    expect(trader.watchCalls).toEqual(["Curve-A"]);
+
+    // Watched like any open position, with the balance read at start-up.
+    trader.push("Curve-A", scaled(4n));
+    await flush();
+    expect(trader.sells.map((x) => x.p.tokens)).toEqual([2n * MIN_TOKENS]);
+    expect(position("A")?.status).toBe("closed");
+  });
+
+  it("stop() refuses new tokens and waits until an in-flight buy is recorded", async () => {
+    const { trader, logs, engine, position } = setup();
+    const d = deferred<{ signature: string; tokens: bigint }>();
+    trader.buyImpl = () => d.promise;
+    void engine.onToken(token(1));
+    let left: number | null = null;
+    const stopped = engine.stop(60_000).then((n) => (left = n));
+
+    await engine.onToken(token(2));
+    expect(trader.buys.map((b) => b.t.mint)).toEqual(["Mint1"]);
+    expect(position("Mint2")).toBeUndefined();
+    expect(logs.some((l) => l.includes("Mint2") && l.includes("shutting down"))).toBe(true);
+    await flush();
+    expect(left).toBeNull();
+
+    d.resolve({ signature: "s", tokens: 5n });
+    await stopped;
+    expect(left).toBe(0);
+    expect(position("Mint1")).toMatchObject({ status: "open", tokens: 5n });
+  });
+
+  it("stop() waits for an in-flight sell and starts no new one", async () => {
+    const { trader, engine, position } = setup();
+    await engine.onToken(token(1));
+    await engine.onToken(token(2));
+    const d = deferred<{ signature: string; lamportsOut: bigint }>();
+    trader.sellImpl = () => d.promise;
+    trader.push("Curve1", scaled(4n));
+    await flush();
+    const stopped = engine.stop(60_000);
+
+    trader.push("Curve2", scaled(4n));
+    await flush();
+    expect(trader.sells.map((x) => x.p.mint)).toEqual(["Mint1"]);
+
+    d.resolve({ signature: "s", lamportsOut: 1n });
+    expect(await stopped).toBe(0);
+    expect(position("Mint1")?.status).toBe("closed");
+    expect(position("Mint2")?.status).toBe("open");
+  });
+
+  it("stop() gives up after its timeout and reports what is still in flight", async () => {
+    const { trader, engine, position } = setup();
+    trader.buyImpl = () => new Promise(() => {});
+    void engine.onToken(token(1));
+    expect(await engine.stop(10)).toBe(1);
+    expect(position("Mint1")?.status).toBe("pending");
   });
 
   it("skips a buy when minTokens would be zero", async () => {

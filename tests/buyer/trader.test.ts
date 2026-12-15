@@ -1,5 +1,11 @@
 import { BN, type BorshInstructionCoder } from "@coral-xyz/anchor";
-import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
+import {
+  ACCOUNT_SIZE,
+  AccountLayout,
+  AccountState,
+  TOKEN_2022_PROGRAM_ID,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
 import {
   ComputeBudgetProgram,
   Keypair,
@@ -130,6 +136,9 @@ describe("pump trader, dry run", () => {
     expect(await trader.buy(t, 100_000_000n, 42n)).toEqual({ signature: `dry-run-${t.mint}`, tokens: 42n });
     const p = position();
     expect(await trader.sell(p, 777n)).toEqual({ signature: `dry-run-${p.mint}`, lamportsOut: 777n });
+
+    // Nothing was ever bought: a pending dry-run position always settles as failed.
+    expect(await trader.tokenBalance(t.mint, "spl-token")).toBe(0n);
 
     expect(fetch).not.toHaveBeenCalled();
     expect(logs.some((l) => l.includes("DRY_RUN") && l.includes(t.mint))).toBe(true);
@@ -392,12 +401,13 @@ describe("pump trader, live send and confirm (fake RPC, fake Jito)", () => {
       throw new DOMException("This operation was aborted", "AbortError");
     });
     const logs: string[] = [];
+    const wallet = Keypair.generate();
     const start = () =>
-      createPumpTrader({ ...cfg, dryRun: false }, raw as unknown as Connection, Keypair.generate(), {
+      createPumpTrader({ ...cfg, dryRun: false }, raw as unknown as Connection, wallet, {
         fetch: fetch as unknown as typeof globalThis.fetch,
         log: (s) => logs.push(s),
       });
-    return { raw, fetch, logs, start };
+    return { raw, fetch, logs, wallet, start };
   }
 
   it("buy resolves with the ATA amount when both sends failed but the tx landed", async () => {
@@ -437,6 +447,36 @@ describe("pump trader, live send and confirm (fake RPC, fake Jito)", () => {
     } as never);
     const trader = await f.start();
     await expect(trader.buy(token(), 100_000_000n, 1_000n)).rejects.toThrow(/failed: .*6002/);
+  });
+
+  it("tokenBalance reads the wallet's ATA under the coin's token program, 0 when it does not exist", async () => {
+    const f = live({ status: "confirmed", blockHeight: 50 });
+    const trader = await f.start();
+    const mint = pk();
+    const ata = getAssociatedTokenAddressSync(mint, f.wallet.publicKey, true, TOKEN_2022_PROGRAM_ID);
+    const data = Buffer.alloc(ACCOUNT_SIZE);
+    AccountLayout.encode(
+      {
+        mint,
+        owner: f.wallet.publicKey,
+        amount: 31_337n,
+        delegateOption: 0,
+        delegate: PublicKey.default,
+        state: AccountState.Initialized,
+        isNativeOption: 0,
+        isNative: 0n,
+        delegatedAmount: 0n,
+        closeAuthorityOption: 0,
+        closeAuthority: PublicKey.default,
+      },
+      data,
+    );
+    f.raw.getAccountInfo.mockImplementation(async (key: PublicKey) =>
+      key.equals(ata) ? { data, owner: TOKEN_2022_PROGRAM_ID, lamports: 1, executable: false } : null,
+    );
+    expect(await trader.tokenBalance(mint.toBase58(), "token-2022")).toBe(31_337n);
+    expect(f.raw.getAccountInfo).toHaveBeenLastCalledWith(ata, "confirmed");
+    expect(await trader.tokenBalance(pk().toBase58(), "token-2022")).toBe(0n);
   });
 
   it("sell resolves with the proceeds when both sends failed but the tx landed", async () => {

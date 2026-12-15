@@ -37,7 +37,52 @@ npm run buyer
 ```
 
 Le buyer se connecte au watcher sur `ws://127.0.0.1:BUS_PORT` et se reconnecte tout seul.
-Au redémarrage, il reprend le suivi des positions ouvertes enregistrées en base.
+Au redémarrage, il reprend le suivi des positions ouvertes enregistrées en base (voir
+[Positions](#positions)). Si aucun buyer n'est connecté quand le watcher repère un token, le
+watcher l'écrit dans ses logs (`warning: no buyer connected`) : ce token ne sera pas acheté.
+
+## Positions
+
+Chaque achat crée une position en base, avec un statut :
+
+- `pending` : achat envoyé, pas encore confirmé ;
+- `open` : tokens achetés, le bot suit la bonding curve et vend au take-profit ;
+- `closed` : vendue ;
+- `stuck` : bonding curve terminée, à vendre à la main ;
+- `failed` : achat échoué, ou position abandonnée.
+
+**Places.** Les positions `pending` et `open` occupent chacune une place. Quand il y en a
+`MAX_OPEN_POSITIONS`, le buyer ignore les nouveaux tokens. Une position `closed`, `stuck` ou
+`failed` ne compte plus.
+
+**Ctrl-C.** Le buyer ne prend plus de nouveaux tokens et ne lance plus de vente, attend la fin
+des achats et ventes déjà partis (120 s au plus), puis s'arrête. Les positions ouvertes restent
+en base et sont reprises au prochain démarrage.
+
+**Au démarrage**, chaque position restée `pending` (bot tué pendant un achat) est réglée avec
+le solde de tokens du wallet : s'il en détient, elle passe `open` avec ce solde et elle est
+suivie ; sinon elle passe `failed`. Si le solde ne peut pas être lu, elle reste `pending` et
+garde sa place.
+
+**Lister et abandonner :**
+
+```sh
+npm run positions -- list
+npm run positions -- abandon <mint>
+npm run positions -- --dry-run list
+```
+
+`list` affiche chaque position (mint, statut, mise en lamports, tokens, signatures d'achat et
+de vente) et le nombre de places occupées. `abandon` passe une position `pending` ou `open` en
+`failed` pour libérer sa place : le bot ne la suivra plus et ne la vendra pas, les tokens
+éventuels restent sur le wallet. Faites-le de préférence buyer arrêté : un buyer en marche
+continue de suivre la position (et peut encore la vendre) jusqu'à son redémarrage.
+`--dry-run` vise le fichier des positions simulées (`*.dry-run.db`). Ce script, comme
+`npm run mothers`, n'a besoin que de `DB_PATH`.
+
+**Tokens morts.** Il n'y a pas de stop-loss en v1 : un token qui n'atteint jamais le
+take-profit reste `open` et garde sa place indéfiniment. Abandonnez-le avec `abandon` pour
+libérer la place.
 
 ## DRY_RUN (par défaut)
 
@@ -70,8 +115,8 @@ supérieur à 0 et au plus 10, `JITO_TIP_LAMPORTS` au plus 100 000 000 (0,1 SOL)
 
 ## Attention
 
-- **Il n'y a pas de stop-loss en v1.** Un token qui ne monte jamais reste en position ouverte,
-  et si le rugger vend, vous perdez la mise.
+- **Il n'y a pas de stop-loss en v1.** Un token qui ne monte jamais reste en position ouverte
+  (et garde sa place, voir [Positions](#positions)), et si le rugger vend, vous perdez la mise.
 - Si la bonding curve se termine (migration vers PumpSwap), la position passe en `stuck` :
   le bot ne la vend pas, il faut la vendre à la main.
 - Ne misez que ce que vous acceptez de perdre.
