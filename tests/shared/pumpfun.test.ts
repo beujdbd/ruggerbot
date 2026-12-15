@@ -19,7 +19,8 @@ function eventLine(name: "CreateEvent" | "TradeEvent", data: Record<string, unkn
 const mint = pk();
 const bondingCurve = pk();
 const creator = pk();
-const other = pk();
+const user = pk();
+const quoteMint = pk();
 
 const createData = {
   name: "TEST",
@@ -27,7 +28,7 @@ const createData = {
   uri: "https://example.com/t.json",
   mint,
   bonding_curve: bondingCurve,
-  user: other,
+  user,
   creator,
   timestamp: n(1),
   virtual_token_reserves: n(1),
@@ -37,7 +38,7 @@ const createData = {
   token_program: pk(),
   is_mayhem_mode: false,
   is_cashback_enabled: false,
-  quote_mint: pk(),
+  quote_mint: quoteMint,
   virtual_quote_reserves: n(0),
   creator_fee_bps: n(0),
   is_holder_reward: false,
@@ -58,11 +59,13 @@ describe("decodeCreateFromLogs", () => {
     expect(decodeCreateFromLogs(logs("Create", line))).toEqual({
       mint: mint.toBase58(),
       bondingCurve: bondingCurve.toBase58(),
+      user: user.toBase58(),
       creator: creator.toBase58(),
       name: "TEST",
       symbol: "TST",
       uri: "https://example.com/t.json",
       tokenProgram: "spl-token",
+      quoteMint: quoteMint.toBase58(),
     });
   });
 

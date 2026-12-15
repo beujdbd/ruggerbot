@@ -10,11 +10,13 @@ export const PUMP_PROGRAM_ID = new PublicKey(idl.address);
 export type CreateInfo = {
   mint: string;
   bondingCurve: string;
+  user: string;
   creator: string;
   name: string;
   symbol: string;
   uri: string;
   tokenProgram: "spl-token" | "token-2022";
+  quoteMint: string;
 };
 
 const PUMP_ID = PUMP_PROGRAM_ID.toBase58();
@@ -74,11 +76,13 @@ function decodeCreateEvent(
     return {
       mint: String(d.mint),
       bondingCurve: String(d.bonding_curve),
+      user: String(d.user),
       creator: String(d.creator),
       name: String(d.name),
       symbol: String(d.symbol),
       uri: String(d.uri),
       tokenProgram,
+      quoteMint: String(d.quote_mint),
     };
   } catch {
     return null;
