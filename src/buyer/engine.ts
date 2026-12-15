@@ -90,7 +90,7 @@ export function createBuyerEngine(deps: { db: Db; trader: Trader; cfg: Config; l
     t.selling = true;
     log(`take profit ${mint}: quote ${quote} >= ${cfg.takeProfitX}x ${lamportsIn}, selling (min ${minLamportsOut})`);
     try {
-      const r = await trader.sell(p, minLamportsOut);
+      const r = await trader.sell(p, minLamportsOut, quote);
       stopWatching(mint);
       db.updatePosition(mint, { status: "closed", sellSig: r.signature, lamportsOut: Number(r.lamportsOut) });
       log(`closed ${mint}: in ${lamportsIn} out ${r.lamportsOut} lamports, sig ${r.signature}`);

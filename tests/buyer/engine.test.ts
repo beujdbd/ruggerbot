@@ -46,7 +46,7 @@ function deferred<T>(): Deferred<T> {
 
 class FakeTrader implements Trader {
   buys: { t: TokenDetected; lamportsIn: bigint; minTokens: bigint }[] = [];
-  sells: { p: Position; minLamportsOut: bigint }[] = [];
+  sells: { p: Position; minLamportsOut: bigint; quoteLamports: bigint }[] = [];
   watchers = new Map<string, (c: CurveState) => void>();
   watchCalls: string[] = [];
   unsubscribed: string[] = [];
@@ -65,8 +65,8 @@ class FakeTrader implements Trader {
     this.buys.push({ t, lamportsIn, minTokens });
     return this.buyImpl(t, minTokens);
   }
-  sell(p: Position, minLamportsOut: bigint) {
-    this.sells.push({ p, minLamportsOut });
+  sell(p: Position, minLamportsOut: bigint, quoteLamports: bigint) {
+    this.sells.push({ p, minLamportsOut, quoteLamports });
     return this.sellImpl(p, minLamportsOut);
   }
   watchCurve(bondingCurve: string, cb: (c: CurveState) => void) {
@@ -203,9 +203,11 @@ describe("buyer engine", () => {
     await flush();
     // The sell has its own tolerance (SELL_SLIPPAGE_BPS), not the buy's.
     expect(cfg.sellSlippageBps).not.toBe(cfg.slippageBps);
-    const expectedMin = minTokensWithSlippage(quoteSellLamports(above, MIN_TOKENS, cfg.pumpFeeBps), cfg.sellSlippageBps);
+    const quote = quoteSellLamports(above, MIN_TOKENS, cfg.pumpFeeBps);
+    const expectedMin = minTokensWithSlippage(quote, cfg.sellSlippageBps);
     expect(trader.sells).toHaveLength(1);
     expect(trader.sells[0]!.minLamportsOut).toBe(expectedMin);
+    expect(trader.sells[0]!.quoteLamports).toBe(quote);
     expect(trader.sells[0]!.p.tokens).toBe(MIN_TOKENS);
     expect(position("Mint1")).toMatchObject({
       status: "closed",

@@ -24,7 +24,7 @@ import { createRequire } from "node:module";
 import type { Config } from "../shared/config.js";
 import type { Position } from "../shared/db.js";
 import type { TokenDetected } from "../shared/messages.js";
-import type { CurveState } from "./strategy.js";
+import { expectedTokensOut, type CurveState } from "./strategy.js";
 
 // The SDK's ESM build does not load under Node ESM (a dependency imports named
 // exports from CommonJS anchor), so use its CommonJS build.
@@ -36,7 +36,8 @@ const { BN } = anchor;
 
 export interface Trader {
   buy(t: TokenDetected, lamportsIn: bigint, minTokens: bigint): Promise<{ signature: string; tokens: bigint }>;
-  sell(p: Position, minLamportsOut: bigint): Promise<{ signature: string; lamportsOut: bigint }>;
+  /** `quoteLamports` is the engine's quote; a dry run reports it as the proceeds. */
+  sell(p: Position, minLamportsOut: bigint, quoteLamports: bigint): Promise<{ signature: string; lamportsOut: bigint }>;
   /** Returns an unsubscribe function. */
   watchCurve(bondingCurve: string, cb: (c: CurveState) => void): () => void;
   /** Initial curve of a fresh coin, read from the Global account at start-up and cached. */
@@ -248,14 +249,17 @@ export async function createPumpTrader(
   }
 
   if (cfg.dryRun) {
+    // Simulated fills at the expected amounts (block-0 buy on the initial curve, sell at the
+    // quote), not at the slippage floors, which would make every dry run look worse than live.
     return {
       async buy(t, lamportsIn, minTokens) {
-        log(`[DRY_RUN] buy ${t.symbol} ${t.mint}: ${lamportsIn} lamports for >= ${minTokens} tokens (not sent)`);
-        return { signature: `dry-run-${t.mint}`, tokens: minTokens };
+        const tokens = expectedTokensOut(initial, lamportsIn, cfg.pumpFeeBps);
+        log(`[DRY_RUN] buy ${t.symbol} ${t.mint}: ${lamportsIn} lamports for ${tokens} tokens (min ${minTokens}, not sent)`);
+        return { signature: `dry-run-${t.mint}`, tokens };
       },
-      async sell(p, minLamportsOut) {
-        log(`[DRY_RUN] sell ${p.mint}: ${p.tokens} tokens for >= ${minLamportsOut} lamports (not sent)`);
-        return { signature: `dry-run-${p.mint}`, lamportsOut: minLamportsOut };
+      async sell(p, minLamportsOut, quoteLamports) {
+        log(`[DRY_RUN] sell ${p.mint}: ${p.tokens} tokens for ${quoteLamports} lamports (min ${minLamportsOut}, not sent)`);
+        return { signature: `dry-run-${p.mint}`, lamportsOut: quoteLamports };
       },
       watchCurve,
       initialCurve: () => initial,

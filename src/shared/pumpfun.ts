@@ -1,4 +1,5 @@
 import { BorshCoder, type Idl } from "@coral-xyz/anchor";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import { createRequire } from "node:module";
 
@@ -25,11 +26,14 @@ const DATA_PREFIX = "Program data: ";
 const INVOKE_RE = /^Program (\S+) invoke \[\d+\]$/;
 const END_RE = /^Program (\S+) (?:success|failed.*)$/;
 
-// Exact match only: "Create" is a prefix of "CreateV2".
-const IX_TO_TOKEN_PROGRAM: Record<string, CreateInfo["tokenProgram"]> = {
-  "Program log: Instruction: Create": "spl-token",
-  "Program log: Instruction: CreateV2": "token-2022",
-};
+// Only tells that a create ran. Exact match: "Create" is a prefix of "CreateV2".
+const CREATE_LINES = new Set(["Program log: Instruction: Create", "Program log: Instruction: CreateV2"]);
+
+// The mint's token program, as CreateEvent.token_program names it.
+const TOKEN_PROGRAMS = new Map<string, CreateInfo["tokenProgram"]>([
+  [TOKEN_PROGRAM_ID.toBase58(), "spl-token"],
+  [TOKEN_2022_PROGRAM_ID.toBase58(), "token-2022"],
+]);
 
 /**
  * Finds a pump.fun CreateEvent in a transaction log batch.
@@ -39,7 +43,7 @@ const IX_TO_TOKEN_PROGRAM: Record<string, CreateInfo["tokenProgram"]> = {
 export function decodeCreateFromLogs(logs: string[]): CreateInfo | null {
   try {
     const stack: string[] = [];
-    let tokenProgram: CreateInfo["tokenProgram"] | null = null;
+    let created = false;
     for (const line of logs) {
       const invoke = INVOKE_RE.exec(line);
       if (invoke) {
@@ -51,13 +55,12 @@ export function decodeCreateFromLogs(logs: string[]): CreateInfo | null {
         continue;
       }
       if (stack[stack.length - 1] !== PUMP_ID) continue;
-      const ix = IX_TO_TOKEN_PROGRAM[line];
-      if (ix) {
-        tokenProgram = ix;
+      if (CREATE_LINES.has(line)) {
+        created = true;
         continue;
       }
-      if (!line.startsWith(DATA_PREFIX) || tokenProgram === null) continue;
-      const info = decodeCreateEvent(line.slice(DATA_PREFIX.length), tokenProgram);
+      if (!line.startsWith(DATA_PREFIX) || !created) continue;
+      const info = decodeCreateEvent(line.slice(DATA_PREFIX.length));
       if (info) return info;
     }
   } catch {
@@ -66,14 +69,14 @@ export function decodeCreateFromLogs(logs: string[]): CreateInfo | null {
   return null;
 }
 
-function decodeCreateEvent(
-  b64: string,
-  tokenProgram: CreateInfo["tokenProgram"],
-): CreateInfo | null {
+/** Null unless it is a CreateEvent for an SPL Token or Token-2022 mint. */
+function decodeCreateEvent(b64: string): CreateInfo | null {
   try {
     const ev = coder.events.decode(b64);
     if (!ev || ev.name !== "CreateEvent") return null;
     const d = ev.data as Record<string, unknown>;
+    const tokenProgram = TOKEN_PROGRAMS.get(String(d.token_program));
+    if (!tokenProgram) return null;
     return {
       mint: String(d.mint),
       bondingCurve: String(d.bonding_curve),

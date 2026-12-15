@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BN, BorshCoder, type Idl } from "@coral-xyz/anchor";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { createRequire } from "node:module";
 import { PUMP_PROGRAM_ID, decodeCreateFromLogs } from "../../src/shared/pumpfun.js";
@@ -35,7 +36,7 @@ const createData = {
   virtual_sol_reserves: n(1),
   real_token_reserves: n(1),
   token_total_supply: n(1),
-  token_program: pk(),
+  token_program: TOKEN_PROGRAM_ID,
   is_mayhem_mode: false,
   is_cashback_enabled: false,
   quote_mint: quoteMint,
@@ -75,8 +76,20 @@ describe("decodeCreateFromLogs", () => {
     expect(decodeCreateFromLogs(logs("CreateV2", mayhem))?.isMayhemMode).toBe(true);
   });
 
-  it("decodes CreateV2 as token-2022 (exact match, not prefix)", () => {
-    expect(decodeCreateFromLogs(logs("CreateV2", line))?.tokenProgram).toBe("token-2022");
+  it("decodes a CreateV2 (exact line match, not prefix) with a Token-2022 mint as token-2022", () => {
+    const v2 = eventLine("CreateEvent", { ...createData, token_program: TOKEN_2022_PROGRAM_ID });
+    expect(decodeCreateFromLogs(logs("CreateV2", v2))?.tokenProgram).toBe("token-2022");
+  });
+
+  it("takes the token program from CreateEvent.token_program, not from the instruction line", () => {
+    const v2 = eventLine("CreateEvent", { ...createData, token_program: TOKEN_2022_PROGRAM_ID });
+    expect(decodeCreateFromLogs(logs("Create", v2))?.tokenProgram).toBe("token-2022");
+    expect(decodeCreateFromLogs(logs("CreateV2", line))?.tokenProgram).toBe("spl-token");
+  });
+
+  it("returns null for an unknown token program", () => {
+    const odd = eventLine("CreateEvent", { ...createData, token_program: pk() });
+    expect(decodeCreateFromLogs(logs("Create", odd))).toBeNull();
   });
 
   it("returns null for Buy logs with a TradeEvent", () => {

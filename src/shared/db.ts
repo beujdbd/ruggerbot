@@ -97,8 +97,9 @@ const fromRow = (r: Row): Position =>
 export function openDb(path: string): Db {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path);
-  db.pragma("journal_mode = WAL");
+  // busy_timeout first: switching to WAL takes a lock, and must wait for another process holding one.
   db.pragma("busy_timeout = 5000");
+  db.pragma("journal_mode = WAL");
   db.exec(SCHEMA);
 
   const addMother = db.prepare("INSERT OR REPLACE INTO mothers (addr, label) VALUES (?, ?)");

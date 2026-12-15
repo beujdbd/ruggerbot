@@ -1,4 +1,5 @@
 import { BN, BorshCoder, type Idl } from "@coral-xyz/anchor";
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Keypair, PublicKey, type ParsedTransactionWithMeta } from "@solana/web3.js";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
@@ -22,7 +23,7 @@ function createLogs(o: { user: string; creator: string; quoteMint?: string; mint
     name: "T", symbol: "TST", uri: "u", mint: new PublicKey(o.mint ?? key()), bonding_curve: pk(),
     user: new PublicKey(o.user), creator: new PublicKey(o.creator), timestamp: n(1), virtual_token_reserves: n(1),
     virtual_sol_reserves: n(1), real_token_reserves: n(1), token_total_supply: n(1),
-    token_program: pk(), is_mayhem_mode: o.mayhem ?? false, is_cashback_enabled: false,
+    token_program: TOKEN_PROGRAM_ID, is_mayhem_mode: o.mayhem ?? false, is_cashback_enabled: false,
     quote_mint: new PublicKey(o.quoteMint ?? SYSTEM), virtual_quote_reserves: n(0), creator_fee_bps: n(0),
     is_holder_reward: false, depth: 0,
   };

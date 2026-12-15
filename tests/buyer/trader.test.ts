@@ -18,7 +18,7 @@ import {
 } from "@solana/web3.js";
 import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
-import type { CurveState } from "../../src/buyer/strategy.js";
+import { expectedTokensOut, type CurveState } from "../../src/buyer/strategy.js";
 import {
   buildBuyTx,
   buildSellTx,
@@ -44,6 +44,7 @@ const cfg = {
   jitoBlockEngineUrl: "https://jito.invalid",
   jitoTipLamports: 1_000_000,
   priorityFeeMicroLamports: 500_000,
+  pumpFeeBps: 100,
   dryRun: true,
 } as Config;
 
@@ -122,7 +123,7 @@ function ctx(): TxContext & { global: ReturnType<typeof fakeGlobal> } {
 const decompile = (tx: VersionedTransaction) => TransactionMessage.decompile(tx.message).instructions;
 
 describe("pump trader, dry run", () => {
-  it("buys and sells without fetch or RPC and returns dry-run results", async () => {
+  it("buys and sells without fetch or RPC and returns the expected amounts", async () => {
     const fetch = vi.fn();
     const logs: string[] = [];
     const trader = await createPumpTrader(cfg, noRpc, null, {
@@ -133,9 +134,12 @@ describe("pump trader, dry run", () => {
     expect(trader.initialCurve()).toEqual(CURVE);
 
     const t = token();
-    expect(await trader.buy(t, 100_000_000n, 42n)).toEqual({ signature: `dry-run-${t.mint}`, tokens: 42n });
+    // Expected amounts, not the slippage floors: a dry run should not look worse than a live one.
+    const expected = expectedTokensOut(CURVE, 100_000_000n, cfg.pumpFeeBps);
+    expect(expected).toBeGreaterThan(42n);
+    expect(await trader.buy(t, 100_000_000n, 42n)).toEqual({ signature: `dry-run-${t.mint}`, tokens: expected });
     const p = position();
-    expect(await trader.sell(p, 777n)).toEqual({ signature: `dry-run-${p.mint}`, lamportsOut: 777n });
+    expect(await trader.sell(p, 777n, 1_000n)).toEqual({ signature: `dry-run-${p.mint}`, lamportsOut: 1_000n });
 
     // Nothing was ever bought: a pending dry-run position always settles as failed.
     expect(await trader.tokenBalance(t.mint, "spl-token")).toBe(0n);
@@ -483,7 +487,7 @@ describe("pump trader, live send and confirm (fake RPC, fake Jito)", () => {
     const p = position({ tokens: 5_000n });
     const f = live({ status: "confirmed", blockHeight: 50, curve: curveAccount({ vSol: 1n, vTok: 1n }) });
     const trader = await f.start();
-    const r = await trader.sell(p, 900n);
+    const r = await trader.sell(p, 900n, 1_000n);
     expect(r.lamportsOut).toBe(150_000_000n + 5_000n + BigInt(cfg.jitoTipLamports));
     expect(f.raw.sendRawTransaction.mock.calls[0]![1]).toMatchObject({ skipPreflight: false });
   });
