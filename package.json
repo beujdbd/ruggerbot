@@ -7,9 +7,9 @@
   },
   "scripts": {
     "test": "vitest run",
-    "watcher": "tsx src/watcher/index.ts",
-    "buyer": "tsx src/buyer/index.ts",
-    "mothers": "tsx src/cli/mothers.ts"
+    "watcher": "tsx --env-file=.env src/watcher/index.ts",
+    "buyer": "tsx --env-file=.env src/buyer/index.ts",
+    "mothers": "tsx --env-file=.env src/cli/mothers.ts"
   },
   "repository": {
     "type": "git",

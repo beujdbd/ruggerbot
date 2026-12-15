@@ -1,0 +1,59 @@
+import { Connection, Keypair } from "@solana/web3.js";
+import bs58 from "bs58";
+import { connectBus } from "../bus/client.js";
+import { loadConfig } from "../shared/config.js";
+import { openDb } from "../shared/db.js";
+import { createBuyerEngine } from "./engine.js";
+import { createPumpTrader } from "./trader.js";
+
+const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+async function main(): Promise<void> {
+  const cfg = loadConfig(process.env);
+  // Dry-run positions get their own file: a later live run must never resume or sell them.
+  const dbPath = cfg.dryRun ? cfg.dbPath.replace(/(\.db)?$/, ".dry-run.db") : cfg.dbPath;
+
+  let wallet: Keypair | null = null;
+  if (!cfg.dryRun) {
+    try {
+      wallet = Keypair.fromSecretKey(bs58.decode(cfg.walletSecretKey!));
+    } catch {
+      throw new Error("invalid wallet secret key: expected a base58 64-byte secret key");
+    }
+  }
+
+  log(
+    cfg.dryRun
+      ? "=============== DRY_RUN=true: no transaction will be sent ==============="
+      : "=============== LIVE: real transactions with real SOL ===============",
+  );
+  log(
+    `buy ${cfg.buyLamports / 1e9} SOL, take profit ${cfg.takeProfitX}x, slippage ${cfg.slippageBps} bps, ` +
+      `max ${cfg.maxOpenPositions} open positions, db ${dbPath}`,
+  );
+
+  const db = openDb(dbPath);
+  const connection = new Connection(cfg.rpcHttpUrl, { wsEndpoint: cfg.rpcWsUrl, commitment: "confirmed" });
+  const trader = await createPumpTrader(cfg, connection, wallet, { log });
+  const engine = createBuyerEngine({ db, trader, cfg, log });
+  engine.resume();
+
+  const bus = connectBus(`ws://127.0.0.1:${cfg.busPort}`, (t) => {
+    engine.onToken(t).catch((e) => log(`token ${t.mint} failed: ${errMsg(e)}`));
+  });
+  log(`buyer up: listening on bus port ${cfg.busPort}`);
+
+  const shutdown = () => {
+    bus.close();
+    db.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+main().catch((e) => {
+  console.error(`buyer failed to start: ${errMsg(e)}`);
+  process.exit(1);
+});
