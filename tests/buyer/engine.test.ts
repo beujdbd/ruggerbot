@@ -21,6 +21,7 @@ const scaled = (k: bigint): CurveState => ({ ...INITIAL, virtualSolReserves: INI
 const cfg = {
   buyLamports: 100_000_000,
   slippageBps: 3000,
+  sellSlippageBps: 1000,
   takeProfitX: 2,
   maxOpenPositions: 3,
   pumpFeeBps: 100,
@@ -180,7 +181,9 @@ describe("buyer engine", () => {
 
     trader.push("Curve1", above);
     await flush();
-    const expectedMin = minTokensWithSlippage(quoteSellLamports(above, MIN_TOKENS, cfg.pumpFeeBps), cfg.slippageBps);
+    // The sell has its own tolerance (SELL_SLIPPAGE_BPS), not the buy's.
+    expect(cfg.sellSlippageBps).not.toBe(cfg.slippageBps);
+    const expectedMin = minTokensWithSlippage(quoteSellLamports(above, MIN_TOKENS, cfg.pumpFeeBps), cfg.sellSlippageBps);
     expect(trader.sells).toHaveLength(1);
     expect(trader.sells[0]!.minLamportsOut).toBe(expectedMin);
     expect(trader.sells[0]!.p.tokens).toBe(MIN_TOKENS);

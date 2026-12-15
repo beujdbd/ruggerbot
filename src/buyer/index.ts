@@ -29,7 +29,8 @@ async function main(): Promise<void> {
       : "=============== LIVE: real transactions with real SOL ===============",
   );
   log(
-    `buy ${cfg.buyLamports / 1e9} SOL, take profit ${cfg.takeProfitX}x, slippage ${cfg.slippageBps} bps, ` +
+    `buy ${cfg.buyLamports / 1e9} SOL, take profit ${cfg.takeProfitX}x, ` +
+      `slippage buy ${cfg.slippageBps} bps / sell ${cfg.sellSlippageBps} bps, ` +
       `max ${cfg.maxOpenPositions} open positions, db ${dbPath}`,
   );
 

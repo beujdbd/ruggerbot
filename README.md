@@ -58,6 +58,16 @@ qu'un passage en réel ne les reprenne jamais.
 L'achat dépense exactement `BUY_SOL` (frais pump.fun compris) et échoue s'il recevrait moins
 que le minimum accepté (`SLIPPAGE_BPS`). La cible de revente est calculée sur `BUY_SOL`.
 
+La vente a sa propre tolérance, `SELL_SLIPPAGE_BPS` (1000 bps = 10 % par défaut) : elle échoue
+si elle rapporterait moins que le prix calculé moins cette marge, et le bot réessaie à la
+mise à jour suivante de la courbe. Si les ventes échouent trop souvent pendant les chutes
+rapides, augmentez-la.
+
+Le bot refuse de démarrer si une valeur sort des bornes de sécurité : `BUY_SOL` doit être
+supérieur à 0 et au plus 10, `JITO_TIP_LAMPORTS` au plus 100 000 000 (0,1 SOL),
+`PRIORITY_FEE_MICRO_LAMPORTS` au plus 10 000 000, et `SLIPPAGE_BPS`, `SELL_SLIPPAGE_BPS`,
+`PUMP_FEE_BPS` des entiers entre 0 et 10000.
+
 ## Attention
 
 - **Il n'y a pas de stop-loss en v1.** Un token qui ne monte jamais reste en position ouverte,

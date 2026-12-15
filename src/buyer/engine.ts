@@ -66,7 +66,7 @@ export function createBuyerEngine(deps: { db: Db; trader: Trader; cfg: Config; l
     const quote = quoteSellLamports(curve, p.tokens, cfg.pumpFeeBps);
     if (!takeProfitReached(lamportsIn, quote, cfg.takeProfitX)) return;
 
-    const minLamportsOut = minTokensWithSlippage(quote, cfg.slippageBps);
+    const minLamportsOut = minTokensWithSlippage(quote, cfg.sellSlippageBps);
     t.selling = true;
     log(`take profit ${mint}: quote ${quote} >= ${cfg.takeProfitX}x ${lamportsIn}, selling (min ${minLamportsOut})`);
     try {
